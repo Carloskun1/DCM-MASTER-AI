@@ -26,6 +26,9 @@ void MasterEngine::prepare (double sampleRate, int maxBlockSize)
 
     workBuf.setSize (maxChannels, maxBlockSize, false, false, true);
     dryBuf.setSize (maxChannels, maxBlockSize, false, false, true);
+    bypassDelay.setSize (maxChannels, (int) std::ceil (0.06 * fs) + 16, false, false, true);
+    bypassDelay.clear();
+    bypassDelayPos = 0;
     inGainSm.reset (fs, 0.02);
     outGainSm.reset (fs, 0.03);
     inGainSm.setCurrentAndTargetValue (1.0f);
@@ -39,14 +42,14 @@ void MasterEngine::reset()
     reverb.reset(); delay.reset(); imager.reset(); agc.reset();
     limiter.reset(); clipper.reset();
     loudness.reset(); stereoField.reset();
+    bypassDelay.clear();
+    bypassDelayPos = 0;
 }
 
 void MasterEngine::setPlan (const MasterPlan& p)
 {
-    {
-        const juce::ScopedLock sl (planMutex);
-        plan = p;
-    }
+    const juce::ScopedLock sl (planMutex);
+    plan = p;
     eq.setPlan (p.eq);
     comp.setPlan (p.comp);
     mbcomp.setPlan (p.mb);
@@ -61,13 +64,16 @@ void MasterEngine::setPlan (const MasterPlan& p)
     agc.setRangeDb (p.agcRangeDb);
     limiter.setPlan (p.limiter);
     clipper.setCeiling (p.limiter.ceilingDb);
+    latencyAtomic = p.limiter.active ? (int) std::lround (limiter.latencySamples()) : 0;
     planActive = true;
     activeMode = (int) p.mode;
 }
 
 void MasterEngine::clearPlan()
 {
+    const juce::ScopedLock sl (planMutex);
     planActive = false;
+    latencyAtomic = 0;
     eq.reset(); comp.reset(); mbcomp.reset(); sat.reset();
     exciter.reset(); transient.reset(); expander.reset();
     reverb.reset(); delay.reset(); imager.reset(); agc.reset();
@@ -76,11 +82,12 @@ void MasterEngine::clearPlan()
 
 int MasterEngine::latencySamples() const noexcept
 {
-    return plan.limiter.active ? limiter.latencySamples() : 0;
+    return latencyAtomic.load();
 }
 
 void MasterEngine::process (juce::AudioBuffer<float>& buffer, bool bypassed)
 {
+    const juce::ScopedLock sl (planMutex);
     const int n = buffer.getNumSamples();
     const int chans = juce::jlimit (1, maxChannels, buffer.getNumChannels());
     auto* c0 = buffer.getWritePointer (0);
@@ -98,6 +105,26 @@ void MasterEngine::process (juce::AudioBuffer<float>& buffer, bool bypassed)
         const float* chPtrs[2] = { c0, c1 ? c1 : c0 };
         loudness.process (chPtrs, chans, n);
         stereoField.process (c0, c1, n, chans > 1);
+
+        /* keep bypass aligned with the host's latency compensation */
+        const int lat = latencySamples();
+        const int dl = bypassDelay.getNumSamples();
+        if (lat > 0 && lat <= dl)
+        {
+            auto* d0 = bypassDelay.getWritePointer (0);
+            auto* d1 = chans > 1 ? bypassDelay.getWritePointer (1) : d0;
+            for (int s = 0; s < n; ++s)
+            {
+                const int rp = (bypassDelayPos - lat + dl) % dl;
+                const float o0 = d0[rp];
+                const float o1 = d1[rp];
+                d0[bypassDelayPos] = c0[s];
+                if (chans > 1) d1[bypassDelayPos] = c1[s];
+                c0[s] = o0;
+                if (c1) c1[s] = o1;
+                bypassDelayPos = (bypassDelayPos + 1) % dl;
+            }
+        }
         activity = EngineActivity{};
         return;
     }

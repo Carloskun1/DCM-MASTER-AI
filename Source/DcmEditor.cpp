@@ -22,14 +22,15 @@ DcmEditor::DcmEditor (DcmProcessor& p)
     beforeAfter.setColour (juce::TextButton::buttonColourId, theme::panel());
     beforeAfter.setColour (juce::TextButton::textColourOffId, theme::blueHighlight());
     beforeAfter.setClickingTogglesState (true);
+    beforeAfter.setToggleState (proc.isBypassed(), juce::dontSendNotification);
+    beforeAfter.setButtonText (beforeAfter.getToggleState() ? "BEFORE" : "AFTER");
     beforeAfter.onStateChange = [this]
     {
-        const bool after = ! beforeAfter.getToggleState();
-        beforeAfter.setButtonText (after ? "AFTER" : "BEFORE");
-        proc.engine.planActive.store (! beforeAfter.getToggleState() || proc.engine.planActive.load());
-        /* BEFORE = bypass the processing chain */
+        const bool bypassed = beforeAfter.getToggleState();
+        beforeAfter.setButtonText (bypassed ? "BEFORE" : "AFTER");
+        /* BEFORE = bypass the processing chain (host bypass parameter) */
         if (auto* bp = proc.getBypassParameter())
-            bp->setValue (beforeAfter.getToggleState() ? 1.0f : 0.0f);
+            bp->setValue (bypassed ? 1.0f : 0.0f);
     };
     addAndMakeVisible (beforeAfter);
 
@@ -145,6 +146,10 @@ void DcmEditor::resized()
 
 void DcmEditor::timerCallback()
 {
+    const bool bypassed = proc.isBypassed();
+    if (beforeAfter.getToggleState() != bypassed)
+        beforeAfter.setToggleState (bypassed, juce::dontSendNotification);
+    beforeAfter.setButtonText (bypassed ? "BEFORE" : "AFTER");
     refreshStatusLabels();
 }
 
@@ -169,7 +174,7 @@ void DcmEditor::refreshStatusLabels()
         }
     }
     const auto& eng = proc.engine;
-    if (! eng.planActive.load())
+    if (! eng.planActive.load() && ! proc.analyzer->isBusy() && ! proc.analyzer->hasReport())
         statusLabel.setText ("Press MASTER MY TRACK to analyze and build a processing plan",
                              juce::dontSendNotification);
 }

@@ -75,16 +75,92 @@ jobs:
       - name: Fetch JUCE 8.0.15
         run: git clone --depth 1 --branch 8.0.15 https://github.com/juce-framework/JUCE.git ThirdParty/JUCE
 
-      - name: Configure
-        run: cmake -B build -S . -DCMAKE_BUILD_TYPE=Release
+      - name: Configure (Windows x64 Release)
+        run: cmake -B build-win -S . -G "Visual Studio 17 2022" -A x64 -DCMAKE_BUILD_TYPE=Release
 
-      - name: Build plugin and self-test
-        run: cmake --build build --config Release -j4
+      - name: Build VST3, Standalone and self-test (Release x64)
+        run: cmake --build build-win --config Release --parallel --target DcmMasterAi_VST3 DcmMasterAi_Standalone dcm_selftest
 
       - name: Run DSP/AI self-test
-        run: .\build\Release\dcm_selftest.exe
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem -Path build-win -Recurse -Filter dcm_selftest.exe | Select-Object -First 1
+          if (-not $exe) { throw "dcm_selftest.exe not found" }
+          & $exe.FullName
+          if ($LASTEXITCODE -ne 0) { throw "self-test failed ($LASTEXITCODE)" }
+
+      - name: Validate VST3 with pluginval
+        shell: pwsh
+        run: |
+          $vst = Get-ChildItem -Path build-win -Recurse -Directory -Filter "DCM MASTER AI.vst3" | Select-Object -First 1
+          if (-not $vst) { throw "DCM MASTER AI.vst3 not found" }
+          Invoke-WebRequest -Uri https://github.com/Tracktion/pluginval/releases/latest/download/pluginval_Windows.zip -OutFile pluginval.zip
+          Expand-Archive -Path pluginval.zip -DestinationPath pluginval -Force
+          $pv = Get-ChildItem -Path pluginval -Recurse -Filter pluginval.exe | Select-Object -First 1
+          & $pv.FullName --validate "$($vst.FullName)" --strictness-level 10 --skip-gui-tests --timeout-ms 60000
+          if ($LASTEXITCODE -ne 0) { throw "pluginval failed ($LASTEXITCODE)" }
+
+      - name: Package VST3 + Standalone ZIP
+        shell: pwsh
+        run: |
+          $vst = Get-ChildItem -Path build-win -Recurse -Directory -Filter "DCM MASTER AI.vst3" | Select-Object -First 1
+          if (-not $vst) { throw "DCM MASTER AI.vst3 not found" }
+          $standalone = Get-ChildItem -Path build-win -Recurse -Filter "DCM MASTER AI.exe" | Select-Object -First 1
+          $stage = "package/DCM MASTER AI"
+          New-Item -ItemType Directory -Force -Path "$stage/VST3" | Out-Null
+          Copy-Item -Recurse $vst.FullName "$stage/VST3/DCM MASTER AI.vst3"
+          if ($standalone) {
+            New-Item -ItemType Directory -Force -Path "$stage/Standalone" | Out-Null
+            Copy-Item $standalone.FullName "$stage/Standalone/DCM MASTER AI.exe"
+          }
+          $readme = @'
+          DCM MASTER AI v1.0.0 - Windows x64
+          ==================================
+
+          PACKAGE CONTENTS
+            VST3\DCM MASTER AI.vst3   - VST3 plugin (64-bit)
+            Standalone\DCM MASTER AI.exe - standalone application (if present)
+
+          INSTALL (FL Studio, Ableton Live, Cubase, Studio One, REAPER, ...)
+            1. Close your DAW.
+            2. Copy the whole "DCM MASTER AI.vst3" folder into:
+                 C:\Program Files\Common Files\VST3\
+               (needs administrator rights; the .vst3 is a self-contained bundle)
+            3. Start FL Studio, open Options > Manage plugins and click
+               "Find more plugins" (or "Find installed plugins") to rescan VST3.
+            4. Insert "DCM MASTER AI" from the VST3 list on a mixer channel
+               (usually the Master channel).
+
+          USE
+            1. Play the track through the plugin for a couple of seconds.
+            2. Press MASTER MY TRACK: the analyzer measures the audio and applies
+               an automatic chain (parametric/dynamic EQ, compressor, reverb,
+               saturation, stereo width, limiter, input/output gain).
+            3. Shape the result with the macro knobs (INTENSITY, PRESENCE,
+               REVERB, WIDTH, INPUT, OUTPUT).
+            4. BEFORE / AFTER toggles the host bypass parameter for A/B.
+            5. Plugin state is saved with your project.
+
+          STANDALONE
+            Run "DCM MASTER AI.exe", open Options > Audio Settings, choose your
+            audio device, then play audio into it and press MASTER MY TRACK.
+
+          REQUIREMENTS
+            Windows 10/11 64-bit, 64-bit VST3 host, sample rates 44.1-192 kHz.
+            Built with JUCE 8.0.15 (MSVC Release x64). Checked in CI with
+            dcm_selftest and pluginval (strictness 10, GUI tests skipped).
+          '@
+          Set-Content -Path "$stage/README.txt" -Value $readme -Encoding UTF8
+          Compress-Archive -Path "package/DCM MASTER AI" -DestinationPath "DCM-MASTER-AI-Windows-x64-v1.0.0.zip" -Force
+          Get-ChildItem -Recurse "$stage/VST3/DCM MASTER AI.vst3" | Select-Object FullName, Length
+          Get-Item "DCM-MASTER-AI-Windows-x64-v1.0.0.zip" | Select-Object FullName, Length
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DCM-MASTER-AI-Windows-x64-VST3
+          path: DCM-MASTER-AI-Windows-x64-v1.0.0.zip
 
       - uses: actions/upload-artifact@v4
         with:
           name: DCM-MASTER-AI-Windows
-          path: build/DcmMasterAi_artefacts/Release/**
+          path: build-win/DcmMasterAi_artefacts/Release/**

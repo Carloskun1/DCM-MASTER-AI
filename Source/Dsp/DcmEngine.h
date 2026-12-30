@@ -38,7 +38,7 @@ public:
     EngineActivity activity;
     std::atomic<bool> planActive { false };
     std::atomic<int>  activeMode { 0 };
-    juce::CriticalSection planMutex;
+    mutable juce::CriticalSection planMutex;
 
     int latencySamples() const noexcept;
     const LookAheadLimiter& getLimiter() const noexcept { return limiter; }
@@ -62,6 +62,9 @@ private:
     SoftClipper     clipper;
 
     MasterPlan plan;
+    std::atomic<int> latencyAtomic { 0 };
+    juce::AudioBuffer<float> bypassDelay;
+    int bypassDelayPos = 0;
     juce::AudioBuffer<float> workBuf;
     juce::AudioBuffer<float> dryBuf;
     juce::SmoothedValue<float> inGainSm, outGainSm;

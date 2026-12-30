@@ -10,7 +10,9 @@ if(NOT CMAKE_BUILD_TYPE)
     set(CMAKE_BUILD_TYPE Release CACHE STRING "" FORCE)
 endif()
 
-set(CMAKE_CXX_FLAGS_RELEASE "-O2 -DNDEBUG")
+if(NOT MSVC)
+    set(CMAKE_CXX_FLAGS_RELEASE "-O2 -DNDEBUG")
+endif()
 
 # JUCE platform capability flags (Linux container: no Xrandr/Xinerama/Xcursor
 # dev headers; JUCE dlopens those libraries, features disabled safely).
@@ -89,6 +91,11 @@ add_executable(dcm_selftest
 )
 target_compile_definitions(dcm_selftest PRIVATE DCM_SELFTEST=1 JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
 target_link_libraries(dcm_selftest PRIVATE juce::juce_dsp juce::juce_audio_basics juce::juce_recommended_config_flags)
+
+if(MSVC)
+    target_compile_options(DcmMasterAi PRIVATE /utf-8)
+    target_compile_options(dcm_selftest PRIVATE /utf-8)
+endif()
 
 # The VST3 SDK's moduleinfo writer emits trailing commas (its own parser accepts
 # them); normalize the generated bundle metadata to strict JSON after build.

@@ -46,11 +46,18 @@ juce::AudioProcessorValueTreeState::ParameterLayout DcmProcessor::createParamete
         juce::NormalisableRange<float> (0.0f, 2.0f, 0.01f), 1.0f));
 
     layout.add (std::make_unique<juce::AudioParameterFloat> (
+        juce::ParameterID { "presence", 1 }, "Presence",
+        juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f), 0.5f));
+
+    layout.add (std::make_unique<juce::AudioParameterFloat> (
         juce::ParameterID { "reverb", 1 }, "Reverb",
         juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f), 0.3f));
 
     layout.add (std::make_unique<juce::AudioParameterBool> (
         juce::ParameterID { "effects", 1 }, "Allow Reverb/Delay", true));
+
+    layout.add (std::make_unique<juce::AudioParameterBool> (
+        juce::ParameterID { "bypass", 1 }, "Bypass", false));
 
     return layout;
 }
@@ -114,7 +121,8 @@ void DcmProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 
     analyzer = std::make_unique<MasterAnalyzer> (engine);
     analyzer->prepare (sampleRate, samplesPerBlock);
-    setLatencySamples (engine.latencySamples());
+    reportedLatency.store (engine.latencySamples());
+    setLatencySamples (reportedLatency.load());
 }
 
 void DcmProcessor::releaseResources()
@@ -137,14 +145,6 @@ void DcmProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuf
     const int chans = buffer.getNumChannels();
     const int n = buffer.getNumSamples();
 
-    const float inTrim = dbToGain (inputGainParam ? inputGainParam->load() : 0.0f);
-    const float outTrim = dbToGain (outputGainParam ? outputGainParam->load() : 0.0f);
-
-    if (inTrim != 1.0f)
-        for (int c = 0; c < chans; ++c)
-            for (int s = 0; s < n; ++s)
-                buffer.setSample (c, s, buffer.getSample (c, s) * inTrim);
-
     if (analyzer && chans >= 1)
     {
         float* ptrs[2] = { buffer.getWritePointer (0),
@@ -153,12 +153,32 @@ void DcmProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuf
     }
 
     const bool bypassed = isBypassed();
+    const float inTrim = dbToGain (inputGainParam ? inputGainParam->load() : 0.0f);
+    const float outTrim = dbToGain (outputGainParam ? outputGainParam->load() : 0.0f);
+
+    if (! bypassed && inTrim != 1.0f)
+        for (int c = 0; c < chans; ++c)
+            for (int s = 0; s < n; ++s)
+                buffer.setSample (c, s, buffer.getSample (c, s) * inTrim);
+
     engine.process (buffer, bypassed);
 
-    if (outTrim != 1.0f)
+    if (! bypassed && outTrim != 1.0f)
         for (int c = 0; c < chans; ++c)
             for (int s = 0; s < n; ++s)
                 buffer.setSample (c, s, buffer.getSample (c, s) * outTrim);
+
+    const int latency = engine.latencySamples();
+    if (latency != reportedLatency.load())
+    {
+        reportedLatency.store (latency);
+        triggerAsyncUpdate();
+    }
+}
+
+void DcmProcessor::handleAsyncUpdate()
+{
+    setLatencySamples (reportedLatency.load());
 }
 
 juce::AudioProcessorEditor* DcmProcessor::createEditor()

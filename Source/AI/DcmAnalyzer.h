@@ -42,7 +42,7 @@ public:
     std::function<void (const ProblemReport&)> onReportReady;  // message thread callback
 
 private:
-    static constexpr int fifoSamples = 48000 * 2;   // ~2 s per channel of staging
+    int fifoCapacity = 96000;   // 4 s per channel of staging, set in prepare()
 
     void run() override;
     void performAnalysis();
@@ -65,6 +65,7 @@ private:
     std::atomic<bool> busy { false };
     std::atomic<bool> requestPending { false };
 
+    juce::CriticalSection intentMutex;
     UserIntent pendingIntent;
 
     JUCE_LEAK_DETECTOR (MasterAnalyzer)

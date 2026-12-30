@@ -16,7 +16,8 @@ MasterAnalyzer::~MasterAnalyzer()
 void MasterAnalyzer::prepare (double sampleRate, int maxBlockSize)
 {
     fs = sampleRate;
-    fifo.setSize (maxChannels, fifoSamples, false, false, true);
+    fifoCapacity = juce::jmax (1 << 16, (int) (2.0 * sampleRate) + maxBlockSize);
+    fifo.setSize (maxChannels, fifoCapacity, false, false, true);
     fifo.clear();
     fifoRead = 0; fifoWrite = 0;
 
@@ -60,7 +61,11 @@ bool MasterAnalyzer::pushAudio (const float* const* channels, int numChannels, i
 
 void MasterAnalyzer::requestAnalysis (const UserIntent& intent)
 {
-    pendingIntent = intent;
+    {
+        const juce::ScopedLock sl (intentMutex);
+        pendingIntent = intent;
+    }
+    reportReady = false;
     requestPending = true;
     notify();
 }
@@ -120,11 +125,26 @@ void MasterAnalyzer::performAnalysis()
 {
     ProblemReport rep;
     const int chans = accumulate.getNumChannels();
-    const int n = accumulate.getNumSamples();
+    const int ringSize = accumulate.getNumSamples();
+    const int n = juce::jlimit (1, ringSize, accumulateFill);
+
+    /* copy the filled part in chronological order so partial windows
+       are analysed without trailing silence */
+    juce::AudioBuffer<float> window (chans, n);
+    for (int c = 0; c < chans; ++c)
+    {
+        const float* src = accumulate.getReadPointer (c);
+        float* dst = window.getWritePointer (c);
+        int pos = (accumulatePos - n + ringSize) % ringSize;
+        for (int s = 0; s < n; ++s)
+        {
+            dst[s] = src[pos];
+            pos = (pos + 1) % ringSize;
+        }
+    }
 
     /* ----- basic level / clip / DC measurements on the raw window ----- */
-    const auto* l = accumulate.getReadPointer (0);
-    const auto* rPtr = chans > 1 ? accumulate.getReadPointer (1) : nullptr;
+    const auto* l = window.getReadPointer (0);
 
     double sumSq = 0.0;
     float peak = 0.0f;
@@ -138,7 +158,7 @@ void MasterAnalyzer::performAnalysis()
         dc += v;
         if (std::abs (v) > 0.995f) ++clipped;
     }
-    rep.rmsDb = gainToDb ((float) std::sqrt (sumSq / n));
+    rep.rmsDb = gainToDb ((float) std::sqrt (sumSq / (double) n));
     rep.truePeakDb = engine.loudness.maxTruePeak();
     rep.rmsDb = engine.loudness.rmsDb();
     rep.integratedLufs = engine.loudness.integrated();
@@ -146,15 +166,16 @@ void MasterAnalyzer::performAnalysis()
     rep.loudnessRange = engine.loudness.loudnessRange();
     rep.crestDb = rep.truePeakDb - rep.rmsDb;
     rep.clippedFraction = (float) clipped / (float) n;
+    (void) peak;
     rep.clippingDetected = rep.clippedFraction > 0.0005f || rep.truePeakDb > -0.05f;
-    rep.dcOffset = std::abs (dc / n) > 0.01f;
+    rep.dcOffset = std::abs (dc / (double) n) > 0.01f;
     rep.overCompressed = rep.crestDb < 6.0f;
     rep.tooQuiet = rep.integratedLufs < -20.0f;
     rep.tooLoud = rep.integratedLufs > -8.0f;
     rep.sampleRate = (int) fs;
 
     /* ----- full feature extraction ----- */
-    const AudioFeatures f = computeFeatures (accumulate, fs, extractor);
+    const AudioFeatures f = computeFeatures (window, fs, extractor);
 
     for (int k = 0; k < BandEdges::numBands; ++k)
         rep.bandEnergyDb[k] = f.bandEnergyDb[k];
@@ -212,7 +233,11 @@ void MasterAnalyzer::performAnalysis()
                    + " dB | Centroid: " + juce::String (rep.spectralCentroid, 0) + " Hz");
 
     /* ----- plan (unless ANALYZE-only request) ----- */
-    UserIntent intent = pendingIntent;
+    UserIntent intent;
+    {
+        const juce::ScopedLock sl (intentMutex);
+        intent = pendingIntent;
+    }
     if (intent.mode != Mode::Analyze)
     {
         const MasterPlan plan = MasterPlanner::build (rep, gs, intent, fs);

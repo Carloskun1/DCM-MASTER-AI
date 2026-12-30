@@ -438,6 +438,94 @@ int main()
         CHECK (finite, "engine keeps processing cleanly after the analyzer thread stops");
     }
 
+    /* ============ 12. Bypass stays aligned with an active limiter ============ */
+    {
+        std::printf ("[12] Bypass aligns with active limiter latency\n");
+        MasterEngine engine;
+        const double rate = 48000.0;
+        engine.prepare (rate, 512);
+
+        MasterPlan plan;
+        plan.limiter.active = true;
+        plan.limiter.lookaheadMs = 5.0f;
+        plan.limiter.ceilingDb = -1.0f;
+        engine.setPlan (plan);
+
+        const int lat = engine.latencySamples();
+        CHECK (lat == 240, "active limiter reports 5 ms lookahead latency");
+
+        const int total = 4096;
+        juce::AudioBuffer<float> src (2, total);
+        for (int s = 0; s < total; ++s)
+        {
+            const float v = 0.25f * (float) std::sin (2.0 * juce::MathConstants<double>::pi * 440.0 * s / rate);
+            src.setSample (0, s, v);
+            src.setSample (1, s, v);
+        }
+        juce::AudioBuffer<float> out (2, total);
+        out.makeCopyOf (src);
+
+        for (int pos = 0; pos < total; pos += 512)
+        {
+            const int len = juce::jmin (512, total - pos);
+            juce::AudioBuffer<float> blk (2, len);
+            blk.copyFrom (0, 0, out, 0, pos, len);
+            blk.copyFrom (1, 0, out, 1, pos, len);
+            engine.process (blk, true);
+            out.copyFrom (0, pos, blk, 0, 0, len);
+            out.copyFrom (1, pos, blk, 1, 0, len);
+        }
+
+        bool aligned = true;
+        for (int s = 0; s < total; ++s)
+        {
+            const float expected = s >= lat ? src.getSample (0, s - lat) : 0.0f;
+            if (std::abs (out.getSample (0, s) - expected) > 1.0e-6f)
+                aligned = false;
+            if (std::abs (out.getSample (1, s) - expected) > 1.0e-6f)
+                aligned = false;
+        }
+        CHECK (aligned, "bypass output is the dry signal delayed by the limiter latency");
+    }
+
+    /* ============ 13. Analyzer at 96 kHz ============ */
+    {
+        std::printf ("[13] Analyzer at 96 kHz (staging FIFO scales with sample rate)\n");
+        const double rate = 96000.0;
+        MasterEngine eng;
+        eng.prepare (rate, 512);
+        MasterAnalyzer an (eng);
+        an.prepare (rate, 512);
+
+        MixSpec ms;
+        ms.gain = 0.5; ms.vocalAmp = 0.2;
+        auto mix = makeMix (rate, 2.0, ms);
+
+        juce::AudioBuffer<float> block (2, 512);
+        for (int s = 0; s + 512 <= mix.getNumSamples(); s += 512)
+        {
+            block.clear();
+            for (int c = 0; c < 2; ++c)
+                block.copyFrom (c, 0, mix, c, s, 512);
+            const float* blk[2] = { block.getReadPointer (0), block.getReadPointer (1) };
+            an.pushAudio (blk, 2, 512);
+        }
+
+        UserIntent ui;
+        ui.mode = Mode::AutoMaster;
+        ui.target = LoudnessTarget::Streaming;
+        an.requestAnalysis (ui);
+
+        const double deadline = juce::Time::getMillisecondCounterHiRes() + 15000.0;
+        while (! an.hasReport() && juce::Time::getMillisecondCounterHiRes() < deadline)
+            juce::Thread::sleep (20);
+
+        CHECK (an.hasReport(), "96 kHz analysis completes with a full 1.5 s window");
+        CHECK (eng.planActive.load() && eng.activeMode.load() == (int) Mode::AutoMaster,
+               "96 kHz plan is applied to the engine");
+        an.release();
+    }
+
     std::printf ("\n%s: %d failure(s)\n", failures == 0 ? "SELFTEST OK" : "SELFTEST FAILED", failures);
     return failures == 0 ? 0 : 1;
 }

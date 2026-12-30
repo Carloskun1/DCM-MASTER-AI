@@ -12,7 +12,8 @@ namespace dcm
 
 class DcmEditor;
 
-class DcmProcessor : public juce::AudioProcessor
+class DcmProcessor : public juce::AudioProcessor,
+                     private juce::AsyncUpdater
 {
 public:
     DcmProcessor();
@@ -43,6 +44,7 @@ public:
     void setStateInformation (const void* data, int sizeInBytes) override;
 
     /* bypass (host automation + UI BEFORE/AFTER) */
+    juce::AudioProcessorParameter* getBypassParameter() const override { return bypassParam; }
     bool isBypassed() const { return bypassParam != nullptr && bypassParam->getValue() > 0.5f; }
 
     /* ===== public state the editor drives ===== */
@@ -64,6 +66,9 @@ public:
     static juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
 
 private:
+    void handleAsyncUpdate() override;
+    std::atomic<int> reportedLatency { 0 };
+
     juce::UndoManager undoManager { 5000, 250 };
     std::atomic<float>* inputGainParam  = nullptr;
     std::atomic<float>* outputGainParam = nullptr;
