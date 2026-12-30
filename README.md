@@ -59,9 +59,22 @@ Headless DSP/AI self-test:
 cmake --build build --target dcm_selftest -j4 && ./build/dcm_selftest
 ```
 
+## Download (Windows x64)
+
+**Compiled Windows 64-bit VST3 + Standalone ZIP (v1.0.0):**
+<https://github.com/Carloskun1/DCM-MASTER-AI/releases/download/v1.0.0-windows-x64/DCM-MASTER-AI-Windows-x64-v1.0.0.zip>
+
+A copy lives in `dist/DCM-MASTER-AI-Windows-x64-v1.0.0.zip`. It contains
+`VST3/DCM MASTER AI.vst3` (`Contents/x86_64-win/DCM MASTER AI.vst3`),
+`Standalone/DCM MASTER AI.exe` and `README.txt`. Built on the Windows runner
+with MSVC Release x64 (`cmake -B build-win -S . -G "Visual Studio 17 2022"
+-A x64 -DCMAKE_BUILD_TYPE=Release` then
+`cmake --build build-win --config Release --target DcmMasterAi_VST3 DcmMasterAi_Standalone`).
+
 ## Install
 
-**Windows** — copy `DCM MASTER AI.vst3` into `C:\Program Files\Common Files\VST3\`
+**Windows** — close your DAW, copy the whole `DCM MASTER AI.vst3` folder into
+`C:\Program Files\Common Files\VST3\` (administrator rights needed).
 
 **macOS** — copy `DCM MASTER AI.vst3` into `/Library/Audio/Plug-Ins/VST3/`
 and the `.component` into `/Library/Audio/Plug-Ins/Components/` (AU).
@@ -71,6 +84,37 @@ Sign and notarize for Gatekeeper.
 
 FL Studio, Ableton Live, Cubase, Studio One, REAPER and Logic Pro (AU) scan
 the standard folders above; rescan plugins after copying.
+
+## First run (FL Studio)
+
+1. Options › Manage plugins › **Find more plugins** to rescan VST3.
+2. Insert **DCM MASTER AI** on a mixer channel (usually Master).
+3. Play the track for ~2 seconds, then press **MASTER MY TRACK**. The analysis
+   thread measures loudness, tonal balance, resonances, dynamics and stereo
+   image, and applies the generated plan (EQ, compressor, reverb, saturation,
+   stereo width, limiter). The status line shows the report.
+4. Use the macros to shape the result: `INPUT`/`OUTPUT` gain (dB),
+   `INTENSITY` (mastering depth), `PRESENCE` (clarity/exciter),
+   `REVERB` (wet amount), `WIDTH` (stereo image). The mode selector picks
+   AUTO MASTER, VOCAL MASTER, MIX ASSISTANT, MASTERING PRO, CLEAN AUDIO or
+   ANALYZE; the target selector picks Streaming, Spotify, YouTube, Apple Music
+   or Distribution.
+5. **BEFORE / AFTER** toggles the host bypass parameter for A/B listening.
+   UNDO/RESET restore the previous/default settings; state saves with the project.
+
+## Troubleshooting
+
+- **Plugin not listed** — confirm `DCM MASTER AI.vst3\Contents\x86_64-win\DCM
+  MASTER AI.vst3` exists, then rescan VST3 in the DAW; FL Studio must be 64-bit.
+- **MASTER MY TRACK shows nothing** — audio must run through the plugin for at
+  least 1.5 s before the report is produced; play the track while the plugin is
+  active, then press it again.
+- **Audio sounds delayed after mastering** — expected: the look-ahead limiter
+  adds 5 ms of latency, reported to the host for delay compensation; it is 0
+  while no plan with the limiter is active and during bypass the dry signal is
+  delayed by the same amount to stay aligned.
+- **BEFORE/AFTER has no effect** — make sure the host's bypass is not forcing
+  the plugin off; BEFORE/AFTER drives the same bypass parameter.
 
 ## Verification
 
