@@ -24,6 +24,7 @@
 #include "../Source/AI/DcmFeatures.h"
 #include "../Source/AI/DcmGenreModel.h"
 #include "../Source/AI/DcmPlanner.h"
+#include "../Source/AI/DcmAnalyzer.h"
 
 using namespace dcm;
 
@@ -376,6 +377,65 @@ int main()
         CHECK (plan.eq.bands[5].gainDb <= 0.1f, "no air boost on sibilant source");
         CHECK (plan.outputTrimDb < 0.0f, "too-loud source is attenuated toward target");
         CHECK (plan.reverb.active == false || plan.reverb.wetDb <= -12.0f, "reverb stays under wet ceiling");
+    }
+
+    /* ============ 11. Async analyzer path: bounded FIFO, async plan ============ */
+    {
+        std::printf ("[11] Async analyzer: backpressure + async plan delivery\n");
+        MasterEngine asyEngine;
+        asyEngine.prepare (fs, 512);
+        MasterAnalyzer analyzer (asyEngine);
+        analyzer.prepare (fs, 512);
+
+        MixSpec ms;
+        ms.gain = 0.5; ms.vocalAmp = 0.2;
+        auto mix = makeMix (fs, 3.0, ms);
+
+        juce::AudioBuffer<float> block (2, 512);
+        int accepted = 0, rejected = 0;
+        for (int s = 0; s + 512 <= mix.getNumSamples(); s += 512)
+        {
+            block.clear();
+            for (int c = 0; c < 2; ++c)
+                block.copyFrom (c, 0, mix, c, s, 512);
+            asyEngine.process (block, false);
+            const float* blk[2] = { block.getReadPointer (0), block.getReadPointer (1) };
+            if (analyzer.pushAudio (blk, 2, 512)) ++accepted; else ++rejected;
+        }
+        CHECK (accepted > 0 && rejected > 0,
+               "bounded staging FIFO: 3 s pushed into ~2 s queue rejects overflow without blocking");
+
+        UserIntent ui;
+        ui.mode = Mode::AutoMaster;
+        ui.target = LoudnessTarget::Streaming;
+        analyzer.requestAnalysis (ui);
+
+        const double deadline = juce::Time::getMillisecondCounterHiRes() + 15000.0;
+        while (! analyzer.hasReport() && juce::Time::getMillisecondCounterHiRes() < deadline)
+            juce::Thread::sleep (20);
+
+        CHECK (analyzer.hasReport(), "analysis completes asynchronously after request");
+        CHECK (asyEngine.planActive.load() && asyEngine.activeMode.load() == (int) Mode::AutoMaster,
+               "generated plan is published to the engine for the requested mode");
+        CHECK (asyEngine.getLimiter().getPlan().ceilingDb <= -0.5f
+                   && asyEngine.getLimiter().getPlan().ceilingDb >= -3.5f,
+               "published plan configured the limiter ceiling");
+        const ProblemReport rep = analyzer.lastReport();
+        CHECK (std::isfinite (rep.integratedLufs) && rep.integratedLufs > -70.0f && rep.integratedLufs < 0.0f,
+               "async report carries measured loudness");
+        CHECK ((int) rep.detectedGenre >= 0 && (int) rep.detectedGenre < numGenres,
+               "async report carries a detected genre");
+
+        analyzer.release();
+        juce::AudioBuffer<float> tail (2, 512);
+        for (int c = 0; c < 2; ++c)
+            tail.copyFrom (c, 0, mix, c, 0, 512);
+        asyEngine.process (tail, false);
+        bool finite = true;
+        for (int c = 0; c < 2; ++c)
+            for (int s = 0; s < 512; ++s)
+                finite = finite && std::isfinite (tail.getSample (c, s));
+        CHECK (finite, "engine keeps processing cleanly after the analyzer thread stops");
     }
 
     std::printf ("\n%s: %d failure(s)\n", failures == 0 ? "SELFTEST OK" : "SELFTEST FAILED", failures);

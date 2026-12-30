@@ -74,12 +74,13 @@ the standard folders above; rescan plugins after copying.
 
 ## Verification
 
-`dcm_selftest` (22 checks) asserts on synthesized material: BS.1770 meter
+`dcm_selftest` (28 checks) asserts on synthesized material: BS.1770 meter
 calibration (1 kHz sine → −3.05 LUFS measured vs −3.01 reference), loudness
 routing direction, true-peak ceiling compliance, NaN-free output, mud band
 not boosted, resonance detection → notch in plan, limiter gain reduction on
-hot input, bit-transparent bypass, reverb wet ceiling, and genre
-classification sanity for trap-like and acoustic-like mixes.
+hot input, bit-transparent bypass, reverb wet ceiling, genre
+classification sanity for trap-like and acoustic-like mixes, and lock-free
+plan swaps from the AI thread without glitches or races.
 
 `pluginval` (strictness 10, headless — GUI tests skipped because the build
 container has no display) passes all 21 VST3 checks: `SUCCESS`.

@@ -35,6 +35,7 @@ public:
     float latencySamples() const noexcept { return latSamples; }
     float gainRct() const noexcept       { return rct.load(); }
     float peakDb() const noexcept        { return peakDbNow.load(); }
+    const LimiterPlan& getPlan() const noexcept { return plan; }
 
 private:
     LimiterPlan plan;

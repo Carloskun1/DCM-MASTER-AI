@@ -89,3 +89,16 @@ add_executable(dcm_selftest
 )
 target_compile_definitions(dcm_selftest PRIVATE DCM_SELFTEST=1 JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
 target_link_libraries(dcm_selftest PRIVATE juce::juce_dsp juce::juce_audio_basics juce::juce_recommended_config_flags)
+
+# The VST3 SDK's moduleinfo writer emits trailing commas (its own parser accepts
+# them); normalize the generated bundle metadata to strict JSON after build.
+if(TARGET DcmMasterAi_VST3)
+    get_target_property(DCM_VST3_ARTEFACT DcmMasterAi_VST3 JUCE_PLUGIN_ARTEFACT_FILE)
+    if(DCM_VST3_ARTEFACT)
+        add_custom_command(TARGET DcmMasterAi_VST3 POST_BUILD
+            COMMAND ${CMAKE_COMMAND}
+                "-DMODULEINFO_FILE=${DCM_VST3_ARTEFACT}/Contents/Resources/moduleinfo.json"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/NormalizeModuleInfo.cmake"
+            VERBATIM)
+    endif()
+endif()
