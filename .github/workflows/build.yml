@@ -97,8 +97,11 @@ jobs:
           Invoke-WebRequest -Uri https://github.com/Tracktion/pluginval/releases/latest/download/pluginval_Windows.zip -OutFile pluginval.zip
           Expand-Archive -Path pluginval.zip -DestinationPath pluginval -Force
           $pv = Get-ChildItem -Path pluginval -Recurse -Filter pluginval.exe | Select-Object -First 1
-          & $pv.FullName --validate "$($vst.FullName)" --strictness-level 10 --skip-gui-tests --timeout-ms 60000
-          if ($LASTEXITCODE -ne 0) { throw "pluginval failed ($LASTEXITCODE)" }
+          # pipe the output: pluginval.exe is a GUI-subsystem binary, so without a
+          # pipeline PowerShell returns before it exits and $LASTEXITCODE is empty
+          $out = & $pv.FullName --validate "$($vst.FullName)" --strictness-level 10 --skip-gui-tests --timeout-ms 60000 2>&1 | Out-String
+          $out
+          if ($LASTEXITCODE -ne 0 -or $out -notmatch 'SUCCESS') { throw "pluginval failed (exit $LASTEXITCODE)" }
 
       - name: Package VST3 + Standalone ZIP
         shell: pwsh
