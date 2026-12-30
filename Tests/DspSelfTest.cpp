@@ -25,6 +25,8 @@
 #include "../Source/AI/DcmGenreModel.h"
 #include "../Source/AI/DcmPlanner.h"
 #include "../Source/AI/DcmAnalyzer.h"
+#include "../Source/Offline/DcmAudioFile.h"
+#include "../Source/Offline/DcmOfflineMaster.h"
 
 using namespace dcm;
 
@@ -524,6 +526,96 @@ int main()
         CHECK (eng.planActive.load() && eng.activeMode.load() == (int) Mode::AutoMaster,
                "96 kHz plan is applied to the engine");
         an.release();
+    }
+
+    /* ============ 14. Offline workstation: import → master → export ============ */
+    {
+        std::printf ("[14] Offline workstation (WAV import, offline master, export, A/B match)\n");
+        const double rate = 48000.0;
+        const int seconds = 3;
+        MixSpec ms;
+        ms.gain = 0.25; ms.vocalAmp = 0.2; ms.noiseAmp = 0.01; // quiet, muddy-ish mix
+        auto mix = makeMix (rate, (double) seconds, ms);
+
+        // Write the mix as a real 16-bit WAV, then import it through the same
+        // code path the standalone app uses.
+        const juce::File dir = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                                   .getChildFile ("dcm_selftest_v110");
+        dir.deleteRecursively();
+        dir.createDirectory();
+        const juce::File wav = dir.getChildFile ("source.wav");
+        {
+            std::unique_ptr<juce::OutputStream> out (wav.createOutputStream());
+            juce::WavAudioFormat wavFormat;
+            std::unique_ptr<juce::AudioFormatWriter> w (
+                wavFormat.createWriterFor (out.release(), rate, mix.getNumChannels(), 16, {}, 0));
+            if (w != nullptr)
+                w->writeFromAudioSampleBuffer (mix, 0, mix.getNumSamples());
+        }
+
+        LoadedAudio loaded;
+        juce::String err;
+        CHECK (loadAudioFile (wav, loaded, err), "WAV import decodes the written file");
+        CHECK (loaded.numSamples == mix.getNumSamples() && loaded.numChannels == 2
+                   && loaded.sampleRate == rate && loaded.bitDepth == 16,
+               "import reports correct length, channels, rate and bit depth");
+
+        OfflineMasterOptions opts;
+        opts.mode = QualityMode::Lite;
+        opts.intent.mode = Mode::AutoMaster;
+        opts.intent.target = LoudnessTarget::Streaming;
+        auto result = masterTrackOffline (loaded.buffer, rate, opts);
+
+        bool lengthOk = result.mastered.getNumSamples() == loaded.numSamples;
+        bool finite = true, silent = true;
+        for (int c = 0; c < result.mastered.getNumChannels(); ++c)
+            for (int s = 0; s < result.mastered.getNumSamples(); ++s)
+            {
+                const float v = result.mastered.getSample (c, s);
+                if (! std::isfinite (v)) finite = false;
+                if (std::abs (v) > 1.0e-6f) silent = false;
+            }
+        CHECK (lengthOk, "offline master output length equals input length");
+        CHECK (finite && ! silent, "offline master output is finite and non-silent");
+        std::printf ("      LITE %.2f -> %.2f LUFS\n", result.before.lufs, result.after.lufs);
+        CHECK (result.after.lufs >= result.before.lufs,
+               "LITE master does not turn a quiet track down");
+
+        // PRO adds the second loudness-calibration pass: output lands at the target.
+        opts.mode = QualityMode::Pro;
+        auto pro = masterTrackOffline (loaded.buffer, rate, opts);
+        std::printf ("      PRO %.2f LUFS @ %.2f dBTP\n", pro.after.lufs, pro.after.truePeakDb);
+        const bool atTarget = std::abs (pro.after.lufs - (-14.0f)) <= 0.5f;
+        const bool peakLimited = pro.after.truePeakDb >= -1.1f;   // ceiling -1.0 dBTP, small tolerance
+        CHECK (pro.calibrated && (atTarget || peakLimited),
+               "PRO master calibrates to the target or rides the true-peak ceiling");
+
+        // Export round-trip: 16-bit WAV out, then re-import.
+        const juce::File outWav = dir.getChildFile ("mastered.wav");
+        CHECK (exportAudioFile (outWav, result.mastered, rate, ExportFormat::Wav16, rate,
+                                "selftest", {}, err, {}),
+               "WAV export succeeds");
+        LoadedAudio reloaded;
+        CHECK (loadAudioFile (outWav, reloaded, err)
+                   && reloaded.numSamples == loaded.numSamples && reloaded.bitDepth == 16,
+               "exported WAV re-imports with identical length and bit depth");
+
+        // A/B loudness match attenuates only; a safe output name never clobbers the source.
+        float gOrig = 0.0f, gMast = 0.0f;
+        computeLoudnessMatchGains (-20.0f, -16.0f, gOrig, gMast);
+        CHECK (gOrig == 0.0f && std::abs (gMast + 4.0f) < 0.05f,
+               "loudness match attenuates the louder side only");
+        CHECK (makeSafeMasteredFile (wav, ExportFormat::Wav16) != wav,
+               "default export path never overwrites the source file");
+
+        // MP3 export fails with a clear error when no LAME encoder exists.
+        const juce::File mp3 = dir.getChildFile ("mastered.mp3");
+        juce::String mp3Err;
+        const bool mp3Ok = exportAudioFile (mp3, result.mastered, rate, ExportFormat::Mp3_320,
+                                            rate, "selftest", {}, mp3Err, {});
+        CHECK ((mp3Ok || mp3Err.isNotEmpty()), "MP3 export without LAME fails with an error message");
+
+        dir.deleteRecursively();
     }
 
     std::printf ("\n%s: %d failure(s)\n", failures == 0 ? "SELFTEST OK" : "SELFTEST FAILED", failures);

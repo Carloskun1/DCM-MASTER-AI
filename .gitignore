@@ -2,6 +2,7 @@
 build/
 build2/
 build3/
+build4/
 out/
 
 # Third-party checkouts and local sandbox build helpers (not committed)

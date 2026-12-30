@@ -117,12 +117,12 @@ jobs:
             Copy-Item $standalone.FullName "$stage/Standalone/DCM MASTER AI.exe"
           }
           $readme = @'
-          DCM MASTER AI v1.0.0 - Windows x64
+          DCM MASTER AI v1.1.0 - Windows x64
           ==================================
 
           PACKAGE CONTENTS
             VST3\DCM MASTER AI.vst3   - VST3 plugin (64-bit)
-            Standalone\DCM MASTER AI.exe - standalone application (if present)
+            Standalone\DCM MASTER AI.exe - standalone mastering workstation
 
           INSTALL (FL Studio, Ableton Live, Cubase, Studio One, REAPER, ...)
             1. Close your DAW.
@@ -144,9 +144,19 @@ jobs:
             4. BEFORE / AFTER toggles the host bypass parameter for A/B.
             5. Plugin state is saved with your project.
 
-          STANDALONE
-            Run "DCM MASTER AI.exe", open Options > Audio Settings, choose your
-            audio device, then play audio into it and press MASTER MY TRACK.
+          STANDALONE WORKSTATION (v1.1)
+            Run "DCM MASTER AI.exe", choose your audio device, then:
+            1. IMPORT AUDIO: load WAV, MP3, FLAC, AIFF or OGG. The waveform,
+               file name, duration, sample rate, bit depth, channel count,
+               input peak and integrated LUFS are shown.
+            2. Listen to the original with PLAY / PAUSE / STOP / RESTART and
+               the position bar and volume control.
+            3. Press MASTER MY TRACK: the whole file is analyzed and mastered
+               (LITE or PRO quality). A/B ORIGINAL and MASTERED, optionally
+               loudness-matched.
+            4. EXPORT the master as WAV 16/24/32f, MP3 320 or FLAC. The
+               original file is never overwritten.
+            MP3 export needs the LAME encoder (lame.exe) on your PATH.
 
           REQUIREMENTS
             Windows 10/11 64-bit, 64-bit VST3 host, sample rates 44.1-192 kHz.
@@ -154,16 +164,36 @@ jobs:
             dcm_selftest and pluginval (strictness 10, GUI tests skipped).
           '@
           Set-Content -Path "$stage/README.txt" -Value $readme -Encoding UTF8
-          Compress-Archive -Path "package/DCM MASTER AI" -DestinationPath "DCM-MASTER-AI-Windows-x64-v1.0.0.zip" -Force
+          Compress-Archive -Path "package/DCM MASTER AI" -DestinationPath "DCM-MASTER-AI-Windows-x64-v1.1.0.zip" -Force
           Get-ChildItem -Recurse "$stage/VST3/DCM MASTER AI.vst3" | Select-Object FullName, Length
-          Get-Item "DCM-MASTER-AI-Windows-x64-v1.0.0.zip" | Select-Object FullName, Length
+          Get-Item "DCM-MASTER-AI-Windows-x64-v1.1.0.zip" | Select-Object FullName, Length
 
       - uses: actions/upload-artifact@v4
         with:
           name: DCM-MASTER-AI-Windows-x64-VST3
-          path: DCM-MASTER-AI-Windows-x64-v1.0.0.zip
+          path: DCM-MASTER-AI-Windows-x64-v1.1.0.zip
 
       - uses: actions/upload-artifact@v4
         with:
           name: DCM-MASTER-AI-Windows
           path: build-win/DcmMasterAi_artefacts/Release/**
+
+  release:
+    # Publishes the Windows ZIP when a v* tag is pushed (e.g. v1.1.0-windows-x64)
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: DCM-MASTER-AI-Windows-x64-VST3
+          path: .
+      - name: Create GitHub release with the ZIP
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "${{ github.ref_name }}" \
+            "DCM-MASTER-AI-Windows-x64-v1.1.0.zip" \
+            --title "DCM MASTER AI ${{ github.ref_name }} (Windows x64)" \
+            --notes "VST3 plugin and standalone mastering workstation. See README.txt inside the ZIP for installation." \
+            --clobber

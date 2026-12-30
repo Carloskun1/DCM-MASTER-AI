@@ -1,6 +1,15 @@
 #include "DcmProcessor.h"
 #include "DcmEditor.h"
 
+#if defined (JucePlugin_Build_Standalone) && JucePlugin_Build_Standalone \
+    && ! (defined (JucePlugin_Build_VST3) && JucePlugin_Build_VST3) \
+    && ! (defined (JucePlugin_Build_VST) && JucePlugin_Build_VST) \
+    && ! (defined (JucePlugin_Build_AU) && JucePlugin_Build_AU)
+ #define DCM_STANDALONE_BUILD 1
+#else
+ #define DCM_STANDALONE_BUILD 0
+#endif
+
 namespace dcm
 {
 
@@ -78,11 +87,31 @@ DcmProcessor::DcmProcessor()
     reverbParam    = apvts.getRawParameterValue ("reverb");
 
     bypassParam = getBypassParameter();
+
+    standaloneApp = DCM_STANDALONE_BUILD != 0;
+    if (standaloneApp)
+        session = std::make_unique<StandaloneSession>();
 }
 
 DcmProcessor::~DcmProcessor()
 {
+    session.reset();
     if (analyzer) analyzer->release();
+}
+
+void DcmProcessor::triggerMasterMyTrack()
+{
+    if (session != nullptr)
+    {
+        if (session->isBusy() || ! session->getInfo().hasAudio)
+            return;
+
+        juce::String error;
+        session->startMastering (getWorkstationMode(), readIntent(), error);
+        return;
+    }
+
+    pushIntentToAnalyzer();
 }
 
 UserIntent DcmProcessor::readIntent() const
@@ -123,6 +152,9 @@ void DcmProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     analyzer->prepare (sampleRate, samplesPerBlock);
     reportedLatency.store (engine.latencySamples());
     setLatencySamples (reportedLatency.load());
+
+    if (session != nullptr)
+        session->preparePlayback (sampleRate, samplesPerBlock);
 }
 
 void DcmProcessor::releaseResources()
@@ -144,6 +176,11 @@ void DcmProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuf
     juce::ScopedNoDenormals noDenormals;
     const int chans = buffer.getNumChannels();
     const int n = buffer.getNumSamples();
+
+    /* standalone workstation: when a file is loaded the transport drives the
+       audio output (original or mastered, optional loudness match) */
+    if (session != nullptr && session->renderPlayback (buffer))
+        return;
 
     if (analyzer && chans >= 1)
     {

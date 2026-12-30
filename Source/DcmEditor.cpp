@@ -12,8 +12,22 @@ DcmEditor::DcmEditor (DcmProcessor& p)
     masterButton.setColour (juce::TextButton::buttonColourId, theme::deepPurple());
     masterButton.setColour (juce::TextButton::buttonOnColourId, theme::neonPurple());
     masterButton.setColour (juce::TextButton::textColourOffId, theme::textPrimary());
-    masterButton.onClick = [this]
+    const bool standalone = proc.isStandaloneApp() && proc.getSession() != nullptr;
+    masterButton.onClick = [this, standalone]
     {
+        if (standalone)
+        {
+            auto* s = proc.getSession();
+            if (s == nullptr || s->isBusy())
+                return;
+            if (! s->getInfo().hasAudio)
+            {
+                showMessage ("Import an audio file first (IMPORT AUDIO).");
+                return;
+            }
+            proc.triggerMasterMyTrack();
+            return;
+        }
         proc.pushIntentToAnalyzer();
         statusLabel.setText ("Analyzing audio...", juce::dontSendNotification);
     };
@@ -21,17 +35,38 @@ DcmEditor::DcmEditor (DcmProcessor& p)
 
     beforeAfter.setColour (juce::TextButton::buttonColourId, theme::panel());
     beforeAfter.setColour (juce::TextButton::textColourOffId, theme::blueHighlight());
-    beforeAfter.setClickingTogglesState (true);
-    beforeAfter.setToggleState (proc.isBypassed(), juce::dontSendNotification);
-    beforeAfter.setButtonText (beforeAfter.getToggleState() ? "BEFORE" : "AFTER");
-    beforeAfter.onStateChange = [this]
+    if (standalone)
     {
-        const bool bypassed = beforeAfter.getToggleState();
-        beforeAfter.setButtonText (bypassed ? "BEFORE" : "AFTER");
-        /* BEFORE = bypass the processing chain (host bypass parameter) */
-        if (auto* bp = proc.getBypassParameter())
-            bp->setValue (bypassed ? 1.0f : 0.0f);
-    };
+        beforeAfter.setClickingTogglesState (false);
+        beforeAfter.setButtonText ("BEFORE");
+        beforeAfter.onClick = [this]
+        {
+            auto* s = proc.getSession();
+            if (s == nullptr || ! s->hasAudio())
+                return;
+            if (! s->hasMastered())
+            {
+                showMessage ("Press MASTER MY TRACK first to compare BEFORE and AFTER.");
+                return;
+            }
+            s->setMonitorMastered (! s->isMonitorMastered());
+            updateMonitorButtons();
+        };
+    }
+    else
+    {
+        beforeAfter.setClickingTogglesState (true);
+        beforeAfter.setToggleState (proc.isBypassed(), juce::dontSendNotification);
+        beforeAfter.setButtonText (beforeAfter.getToggleState() ? "BEFORE" : "AFTER");
+        beforeAfter.onStateChange = [this]
+        {
+            const bool bypassed = beforeAfter.getToggleState();
+            beforeAfter.setButtonText (bypassed ? "BEFORE" : "AFTER");
+            /* BEFORE = bypass the processing chain (host bypass parameter) */
+            if (auto* bp = proc.getBypassParameter())
+                bp->setValue (bypassed ? 1.0f : 0.0f);
+        };
+    }
     addAndMakeVisible (beforeAfter);
 
     modeBox.addItemList ({ "AUTO MASTER", "VOCAL MASTER", "MIX ASSISTANT",
@@ -83,6 +118,165 @@ DcmEditor::DcmEditor (DcmProcessor& p)
     addAndMakeVisible (waveOut);
     addAndMakeVisible (chain);
 
+    if (standalone)
+    {
+        auto* s = proc.getSession();
+        wsWave = std::make_unique<StandaloneWaveView> (proc, *s);
+        addAndMakeVisible (*wsWave);
+
+        auto styleBtn = [this] (juce::TextButton& b, juce::Colour base, juce::Colour text,
+                                juce::Colour on = theme::neonPurple(), juce::Colour onText = theme::background())
+        {
+            b.setColour (juce::TextButton::buttonColourId, base);
+            b.setColour (juce::TextButton::buttonOnColourId, on);
+            b.setColour (juce::TextButton::textColourOffId, text);
+            b.setColour (juce::TextButton::textColourOnId, onText);
+            addAndMakeVisible (b);
+        };
+
+        styleBtn (importButton, theme::deepPurple(), theme::textPrimary());
+        importButton.onClick = [this] { chooseImportFile(); };
+
+        styleBtn (playBtn, theme::panel(), theme::textPrimary());
+        playBtn.onClick = [this]
+        {
+            auto* ss = proc.getSession();
+            if (ss == nullptr || ! ss->hasAudio()) { showMessage ("Import an audio file first."); return; }
+            if (ss->isPlaying()) ss->pause(); else ss->play();
+        };
+
+        styleBtn (stopBtn, theme::panel(), theme::textPrimary());
+        stopBtn.onClick = [this] { if (auto* ss = proc.getSession()) ss->stop(); };
+
+        styleBtn (restartBtn, theme::panel(), theme::textPrimary());
+        restartBtn.onClick = [this]
+        {
+            auto* ss = proc.getSession();
+            if (ss == nullptr || ! ss->hasAudio()) { showMessage ("Import an audio file first."); return; }
+            ss->restart();
+        };
+
+        styleBtn (originalBtn, theme::panel(), theme::blueHighlight(), theme::blueHighlight(), theme::background());
+        originalBtn.onClick = [this]
+        {
+            auto* ss = proc.getSession();
+            if (ss == nullptr || ! ss->hasAudio()) { showMessage ("Import an audio file first."); return; }
+            ss->setMonitorMastered (false);
+            updateMonitorButtons();
+        };
+
+        styleBtn (masteredBtn, theme::panel(), theme::neonPurple(), theme::neonPurple(), theme::background());
+        masteredBtn.onClick = [this]
+        {
+            auto* ss = proc.getSession();
+            if (ss == nullptr || ! ss->hasMastered()) { showMessage ("Press MASTER MY TRACK first to hear the mastered version."); return; }
+            ss->setMonitorMastered (true);
+            updateMonitorButtons();
+        };
+
+        styleBtn (loudnessBtn, theme::panel(), theme::textPrimary(), theme::deepPurple(), theme::textPrimary());
+        loudnessBtn.setClickingTogglesState (true);
+        loudnessBtn.setToggleState (s->isLoudnessMatchEnabled(), juce::dontSendNotification);
+        loudnessBtn.onClick = [this]
+        {
+            if (auto* ss = proc.getSession())
+                ss->setLoudnessMatch (loudnessBtn.getToggleState());
+        };
+
+        styleBtn (exportBtn, theme::deepPurple(), theme::textPrimary());
+        exportBtn.onClick = [this] { chooseExportFile(); };
+
+        styleBtn (cancelBtn, theme::panel(), theme::meterRed());
+        cancelBtn.onClick = [this] { if (auto* ss = proc.getSession()) ss->cancelCurrentJob(); };
+
+        wsModeBox.addItemList ({ "LITE MODE", "PRO MODE" }, 1);
+        wsModeBox.setSelectedId (proc.getWorkstationMode() == QualityMode::Pro ? 2 : 1, juce::dontSendNotification);
+        wsModeBox.setTooltip ("LITE: low CPU/RAM, single pass. PRO: multithreaded offline render with loudness calibration.");
+        wsModeBox.onChange = [this]
+        {
+            const bool pro = wsModeBox.getSelectedId() == 2;
+            proc.setWorkstationMode (pro ? QualityMode::Pro : QualityMode::Lite);
+            showMessage (pro ? "PRO MODE selected: multithreaded offline render + loudness calibration."
+                             : "LITE MODE selected: low CPU, single pass.");
+        };
+        addAndMakeVisible (wsModeBox);
+
+        formatBox.addItem ("WAV 16-bit", 1);
+        formatBox.addItem ("WAV 24-bit", 2);
+        formatBox.addItem ("WAV 32-bit float", 3);
+        formatBox.addItem ("MP3 320 kbps", 4);
+        formatBox.addItem ("FLAC", 5);
+        formatBox.setSelectedId (1, juce::dontSendNotification);
+        formatBox.onChange = [this]
+        {
+            rateBox.clear (juce::dontSendNotification);
+            const auto fmt = (ExportFormat) juce::jlimit (0, 4, formatBox.getSelectedId() - 1);
+            const auto rates = getSupportedExportRates (fmt);
+            for (double r : rates)
+                rateBox.addItem (juce::String (r / 1000.0, 1) + " kHz", (int) std::round (r));
+            rateBox.setSelectedId (48000, juce::dontSendNotification);
+            if (rateBox.getSelectedId() == 0 && rateBox.getNumItems() > 0)
+                rateBox.setSelectedItemIndex (0, juce::dontSendNotification);
+            showMessage ("Export format: " + getExportFormatName (fmt));
+        };
+        addAndMakeVisible (formatBox);
+        addAndMakeVisible (rateBox);
+        formatBox.onChange();
+
+        positionSlider.setSliderStyle (juce::Slider::LinearHorizontal);
+        positionSlider.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
+        positionSlider.setRange (0.0, 1.0, 0.0);
+        positionSlider.setColour (juce::Slider::trackColourId, theme::deepPurple());
+        positionSlider.setColour (juce::Slider::thumbColourId, theme::neonPurple());
+        positionSlider.setColour (juce::Slider::backgroundColourId, theme::panelEdge());
+        positionSlider.onValueChange = [this]
+        {
+            auto* ss = proc.getSession();
+            if (ss != nullptr && ss->hasAudio())
+                ss->seekToFraction (positionSlider.getValue());
+        };
+        addAndMakeVisible (positionSlider);
+
+        volumeSlider.setSliderStyle (juce::Slider::LinearHorizontal);
+        volumeSlider.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
+        volumeSlider.setRange (0.0, 1.0, 0.01);
+        volumeSlider.setValue (1.0, juce::dontSendNotification);
+        volumeSlider.setColour (juce::Slider::trackColourId, theme::deepPurple());
+        volumeSlider.setColour (juce::Slider::thumbColourId, theme::neonPurple());
+        volumeSlider.setColour (juce::Slider::backgroundColourId, theme::panelEdge());
+        volumeSlider.onValueChange = [this]
+        {
+            if (auto* ss = proc.getSession())
+                ss->setVolume ((float) volumeSlider.getValue());
+        };
+        addAndMakeVisible (volumeSlider);
+
+        auto styleLabel = [this] (juce::Label& l, float size, bool bold, juce::Colour c)
+        {
+            l.setFont (theme::font (size, bold));
+            l.setColour (juce::Label::textColourId, c);
+            l.setMinimumHorizontalScale (0.65f);
+            addAndMakeVisible (l);
+        };
+        styleLabel (infoLabel, 11.0f, false, theme::textPrimary());
+        styleLabel (timeLabel, 11.0f, true, theme::textPrimary());
+        timeLabel.setJustificationType (juce::Justification::centredRight);
+        styleLabel (abLabel, 10.5f, false, theme::textDim());
+        styleLabel (volLabel, 9.5f, true, theme::textDim());
+        volLabel.setText ("VOLUME", juce::dontSendNotification);
+        volLabel.setJustificationType (juce::Justification::centredRight);
+
+        progressBar.setColour (juce::ProgressBar::backgroundColourId, theme::panel());
+        progressBar.setColour (juce::ProgressBar::foregroundColourId, theme::neonPurple());
+        addAndMakeVisible (progressBar);
+
+        updateMonitorButtons();
+        updateStandalone();
+        setSize (1080, 700);
+        startTimerHz (20);
+        return;
+    }
+
     setSize (980, 640);
     startTimerHz (8);
 }
@@ -107,12 +301,81 @@ void DcmEditor::paint (juce::Graphics& g)
     g.setColour (theme::textDim());
     g.setFont (theme::font (10.0f));
     g.drawText ("DCM Records", header.removeFromLeft (120.0f), juce::Justification::centredLeft);
+    if (proc.isStandaloneApp())
+    {
+        g.setColour (theme::blueHighlight());
+        g.setFont (theme::font (10.5f, true));
+        g.drawText ("STANDALONE WORKSTATION  v1.1", header.removeFromLeft (300.0f),
+                    juce::Justification::centredLeft);
+    }
 }
 
 void DcmEditor::resized()
 {
     auto area = getLocalBounds();
     area.removeFromTop (44);   // header painted in paint()
+
+    if (proc.isStandaloneApp() && wsWave != nullptr)
+    {
+        auto topRow = area.removeFromTop (88);
+        masterButton.setBounds (topRow.removeFromLeft (300).reduced (10, 14));
+        beforeAfter.setBounds (topRow.removeFromLeft (110).reduced (8, 22));
+        auto boxes = topRow.removeFromRight (420).reduced (6, 20);
+        modeBox.setBounds (boxes.removeFromLeft (200));
+        targetBox.setBounds (boxes.removeFromLeft (200));
+
+        auto ws = area.removeFromTop (272).reduced (10, 4);
+        auto r1 = ws.removeFromTop (32);
+        importButton.setBounds (r1.removeFromLeft (160).reduced (0, 2));
+        wsModeBox.setBounds (r1.removeFromRight (120).reduced (4, 2));
+        infoLabel.setBounds (r1.reduced (10, 0));
+
+        ws.removeFromTop (6);
+        wsWave->setBounds (ws.removeFromTop (96));
+
+        ws.removeFromTop (6);
+        auto r3 = ws.removeFromTop (30);
+        playBtn.setBounds (r3.removeFromLeft (84).reduced (0, 2));
+        stopBtn.setBounds (r3.removeFromLeft (68).reduced (3, 2));
+        restartBtn.setBounds (r3.removeFromLeft (84).reduced (3, 2));
+        timeLabel.setBounds (r3.removeFromRight (118).reduced (4, 0));
+        volLabel.setBounds (r3.removeFromRight (58).reduced (4, 0));
+        volumeSlider.setBounds (r3.removeFromRight (96).reduced (2, 0));
+        positionSlider.setBounds (r3.reduced (8, 0));
+
+        ws.removeFromTop (4);
+        auto r4 = ws.removeFromTop (28);
+        originalBtn.setBounds (r4.removeFromLeft (96).reduced (0, 1));
+        masteredBtn.setBounds (r4.removeFromLeft (100).reduced (4, 1));
+        loudnessBtn.setBounds (r4.removeFromLeft (160).reduced (4, 1));
+        abLabel.setBounds (r4.reduced (10, 0));
+
+        ws.removeFromTop (4);
+        auto r5 = ws.removeFromTop (28);
+        exportBtn.setBounds (r5.removeFromRight (150).reduced (0, 1));
+        rateBox.setBounds (r5.removeFromRight (110).reduced (4, 1));
+        formatBox.setBounds (r5.removeFromRight (170).reduced (4, 1));
+        if (cancelBtn.isVisible())
+            cancelBtn.setBounds (r5.removeFromRight (76).reduced (4, 1));
+        progressBar.setBounds (r5.reduced (4, 6));
+
+        auto mid = area.removeFromTop (122).reduced (10, 4);
+        meters.setBounds (mid.removeFromRight (330));
+        spectrum.setBounds (mid);
+
+        auto knobRow = area.removeFromTop (112).reduced (10, 4);
+        const float kw = (float) knobRow.getWidth() / (float) knobs.size();
+        for (int i = 0; i < (int) knobs.size(); ++i)
+            knobs[(size_t) i]->setBounds (knobRow.toFloat()
+                                            .withX (knobRow.getX() + kw * (float) i)
+                                            .withWidth (kw).toNearestInt());
+
+        auto footer = area.removeFromBottom (30).reduced (10, 2);
+        undoBtn.setBounds (footer.removeFromLeft (90));
+        resetBtn.setBounds (footer.removeFromLeft (90));
+        statusLabel.setBounds (footer);
+        return;
+    }
 
     auto topRow = area.removeFromTop (88);
     masterButton.setBounds (topRow.removeFromLeft (300).reduced (10, 14));
@@ -146,6 +409,12 @@ void DcmEditor::resized()
 
 void DcmEditor::timerCallback()
 {
+    if (proc.isStandaloneApp())
+    {
+        updateStandalone();
+        return;
+    }
+
     const bool bypassed = proc.isBypassed();
     if (beforeAfter.getToggleState() != bypassed)
         beforeAfter.setToggleState (bypassed, juce::dontSendNotification);
@@ -177,6 +446,199 @@ void DcmEditor::refreshStatusLabels()
     if (! eng.planActive.load() && ! proc.analyzer->isBusy() && ! proc.analyzer->hasReport())
         statusLabel.setText ("Press MASTER MY TRACK to analyze and build a processing plan",
                              juce::dontSendNotification);
+}
+
+/* ======================= standalone workstation ======================= */
+
+void DcmEditor::showMessage (const juce::String& msg)
+{
+    localMessage = msg;
+    localMessageUntil = juce::Time::getMillisecondCounterHiRes() / 1000.0 + 6.0;
+    statusLabel.setText (msg, juce::dontSendNotification);
+}
+
+void DcmEditor::updateMonitorButtons()
+{
+    auto* s = proc.getSession();
+    if (s == nullptr) return;
+
+    const bool hasMastered = s->hasMastered();
+    const bool monMaster = s->isMonitorMastered() && hasMastered;
+    originalBtn.setToggleState (s->hasAudio() && ! monMaster, juce::dontSendNotification);
+    masteredBtn.setToggleState (monMaster, juce::dontSendNotification);
+    masteredBtn.setEnabled (hasMastered);
+    beforeAfter.setButtonText (monMaster ? "AFTER" : "BEFORE");
+    beforeAfter.setToggleState (monMaster, juce::dontSendNotification);
+}
+
+void DcmEditor::chooseImportFile()
+{
+    auto* s = proc.getSession();
+    if (s == nullptr || s->isBusy()) return;
+
+    importChooser = std::make_unique<juce::FileChooser> (
+        "Import audio (WAV, MP3, FLAC, AIFF, OGG)", juce::File(), "*.wav;*.aif;*.aiff;*.flac;*.ogg;*.mp3");
+    importChooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+        [this] (const juce::FileChooser& fc)
+        {
+            const auto file = fc.getResult();
+            if (file == juce::File()) return;
+            auto* ss = proc.getSession();
+            if (ss == nullptr) return;
+            juce::String err;
+            if (ss->importAudio (file, err))
+            {
+                showMessage ("Imported " + file.getFileName() + ": press PLAY to listen, MASTER MY TRACK to master.");
+                updateMonitorButtons();
+            }
+            else
+            {
+                showMessage ("Import failed: " + err);
+            }
+        });
+}
+
+void DcmEditor::chooseExportFile()
+{
+    auto* s = proc.getSession();
+    if (s == nullptr || s->isBusy()) return;
+    const auto info = s->getInfo();
+    if (! info.hasMastered)
+    {
+        showMessage ("Press MASTER MY TRACK first: there is no mastered audio to export.");
+        return;
+    }
+
+    const auto fmt = (ExportFormat) juce::jlimit (0, 4, formatBox.getSelectedId() - 1);
+    const auto ext = getExportExtension (fmt);
+    const juce::File original (info.filePath);
+    const juce::File suggested = original.existsAsFile()
+        ? makeSafeMasteredFile (original, fmt)
+        : juce::File::getSpecialLocation (juce::File::userMusicDirectory)
+              .getChildFile (original.getFileNameWithoutExtension() + "_MASTERED." + ext);
+
+    exportChooser = std::make_unique<juce::FileChooser> (
+        "Export mastered audio as " + getExportFormatName (fmt), suggested, "*." + ext);
+    exportChooser->launchAsync (juce::FileBrowserComponent::saveMode
+                                    | juce::FileBrowserComponent::canSelectFiles
+                                    | juce::FileBrowserComponent::warnAboutOverwriting,
+        [this] (const juce::FileChooser& fc)
+        {
+            const auto file = fc.getResult();
+            if (file == juce::File()) return;
+            startExportTo (file);
+        });
+}
+
+void DcmEditor::startExportTo (const juce::File& target)
+{
+    auto* s = proc.getSession();
+    if (s == nullptr) return;
+
+    const auto fmt = (ExportFormat) juce::jlimit (0, 4, formatBox.getSelectedId() - 1);
+    const double rate = rateBox.getSelectedId() > 0 ? (double) rateBox.getSelectedId() : 48000.0;
+
+    juce::String err;
+    if (s->startExport (target, fmt, rate, err))
+        showMessage ("Exporting...");
+    else
+        showMessage ("Export failed: " + err);
+}
+
+void DcmEditor::updateStandalone()
+{
+    auto* s = proc.getSession();
+    if (s == nullptr || wsWave == nullptr) return;
+
+    const auto info = s->getInfo();
+    const bool busy = s->isBusy();
+
+    if (busy != cancelBtn.isVisible())
+    {
+        cancelBtn.setVisible (busy);
+        resized();
+    }
+
+    importButton.setEnabled (! busy);
+    exportBtn.setEnabled (! busy && info.hasMastered);
+    masterButton.setEnabled (! busy);
+    masterButton.setButtonText (s->isMastering() ? "MASTERING..."
+                              : (info.hasMastered ? "RE-MASTER MY TRACK" : "MASTER MY TRACK"));
+    playBtn.setButtonText (s->isPlaying() ? "PAUSE" : "PLAY");
+    wsModeBox.setEnabled (! busy);
+    formatBox.setEnabled (! busy);
+    rateBox.setEnabled (! busy);
+    originalBtn.setEnabled (info.hasAudio);
+    loudnessBtn.setEnabled (info.hasMastered);
+
+    const double pos = s->getPositionSeconds();
+    const double dur = info.durationSec;
+    if (! positionSlider.isMouseButtonDown() && dur > 0.0)
+        positionSlider.setValue (juce::jlimit (0.0, 1.0, pos / dur), juce::dontSendNotification);
+
+    auto fmtTime = [] (double sec)
+    {
+        const int t = juce::jmax (0, (int) std::floor (sec));
+        return juce::String (t / 60) + ":" + juce::String (t % 60).paddedLeft ('0', 2);
+    };
+    timeLabel.setText (fmtTime (pos) + " / " + fmtTime (dur), juce::dontSendNotification);
+
+    if (info.hasAudio)
+    {
+        juce::String t;
+        t << info.fileName << "  |  " << juce::String (info.durationSec, 1) << " s  |  "
+          << juce::String (info.sampleRate / 1000.0, 1) << " kHz  |  "
+          << (info.bitDepth > 0 ? juce::String (info.bitDepth) + "-bit" : juce::String ("bit depth n/a"))
+          << "  |  " << (info.numChannels == 1 ? "mono" : "stereo")
+          << "  |  Peak " << juce::String (info.original.peakDb, 1) << " dB"
+          << "  |  " << juce::String (info.original.lufs, 1) << " LUFS";
+        infoLabel.setText (t, juce::dontSendNotification);
+    }
+    else
+    {
+        infoLabel.setText ("No audio loaded  |  press IMPORT AUDIO (WAV, MP3, FLAC, AIFF, OGG)",
+                           juce::dontSendNotification);
+    }
+
+    if (info.hasMastered)
+    {
+        juce::String ab;
+        ab << "BEFORE " << juce::String (info.original.lufs, 1) << " LUFS (TP "
+           << juce::String (info.original.truePeakDb, 1) << " dBTP)   |   AFTER "
+           << juce::String (info.mastered.lufs, 1) << " LUFS (TP "
+           << juce::String (info.mastered.truePeakDb, 1) << " dBTP)";
+        if (s->isLoudnessMatchEnabled())
+            ab << "   |   MATCH: BEFORE " << juce::String (info.origMatchGainDb, 1)
+               << " dB, AFTER " << juce::String (info.masterMatchGainDb, 1) << " dB";
+        abLabel.setText (ab, juce::dontSendNotification);
+        genreLabel.setText (info.detectedGenre + "  "
+                                + juce::String ((int) std::round (info.genreConfidence * 100.0f)) + "%",
+                            juce::dontSendNotification);
+    }
+    else
+    {
+        abLabel.setText (info.hasAudio && info.detectedGenre.isNotEmpty()
+                             ? juce::String ("Detected: ") + info.detectedGenre
+                             : juce::String ("Loudness-matched A/B comparison is enabled once the track is mastered"),
+                         juce::dontSendNotification);
+        genreLabel.setText (juce::String ("DCM WORKSTATION  |  ")
+                                + (proc.getWorkstationMode() == QualityMode::Pro ? "PRO" : "LITE"),
+                            juce::dontSendNotification);
+    }
+
+    if (loudnessBtn.getToggleState() != s->isLoudnessMatchEnabled())
+        loudnessBtn.setToggleState (s->isLoudnessMatchEnabled(), juce::dontSendNotification);
+    updateMonitorButtons();
+
+    jobProgress = (double) s->getProgress();
+    progressBar.repaint();
+    wsWave->refresh();
+
+    const double now = juce::Time::getMillisecondCounterHiRes() / 1000.0;
+    if (now < localMessageUntil)
+        statusLabel.setText (localMessage, juce::dontSendNotification);
+    else
+        statusLabel.setText (s->getStatus(), juce::dontSendNotification);
 }
 
 } // namespace dcm

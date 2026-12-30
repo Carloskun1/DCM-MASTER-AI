@@ -6,6 +6,8 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 #include "Dsp/DcmEngine.h"
 #include "AI/DcmAnalyzer.h"
+#include "Offline/DcmOfflineMaster.h"
+#include "Standalone/DcmStandaloneSession.h"
 
 namespace dcm
 {
@@ -63,11 +65,21 @@ public:
 
     void resetAnalysis() { engine.loudness.reset(); engine.stereoField.reset(); }
 
+    /* standalone workstation: real-time file transport + offline mastering */
+    bool isStandaloneApp() const noexcept { return standaloneApp; }
+    StandaloneSession* getSession() const noexcept { return session.get(); }
+    void triggerMasterMyTrack();
+    void setWorkstationMode (QualityMode m) noexcept { workstationMode.store ((int) m); }
+    QualityMode getWorkstationMode() const noexcept { return (QualityMode) workstationMode.load(); }
+
     static juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
 
 private:
     void handleAsyncUpdate() override;
     std::atomic<int> reportedLatency { 0 };
+    bool standaloneApp = false;
+    std::atomic<int> workstationMode { (int) QualityMode::Lite };
+    std::unique_ptr<StandaloneSession> session;
 
     juce::UndoManager undoManager { 5000, 250 };
     std::atomic<float>* inputGainParam  = nullptr;

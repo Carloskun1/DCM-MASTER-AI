@@ -74,6 +74,8 @@ void MasterEngine::clearPlan()
     const juce::ScopedLock sl (planMutex);
     planActive = false;
     latencyAtomic = 0;
+    inGainSm.setTargetValue (1.0f);
+    outGainSm.setTargetValue (1.0f);
     eq.reset(); comp.reset(); mbcomp.reset(); sat.reset();
     exciter.reset(); transient.reset(); expander.reset();
     reverb.reset(); delay.reset(); imager.reset(); agc.reset();
@@ -138,6 +140,17 @@ void MasterEngine::process (juce::AudioBuffer<float>& buffer, bool bypassed)
 
     /* -------- chain -------- */
     float* ptrs[2] = { c0, c1 ? c1 : c0 };
+
+    /* plan input trim (user IN + headroom staging, DcmPlanner.cpp) */
+    inGainSm.setTargetValue (dbToGain (plan.inputTrimDb));
+    if (inGainSm.isSmoothing() || plan.inputTrimDb != 0.0f)
+        for (int s = 0; s < n; ++s)
+        {
+            const float g = inGainSm.getNextValue();
+            for (int c = 0; c < chans; ++c)
+                ptrs[c][s] *= g;
+        }
+
     eq.process (ptrs, chans, n);
     comp.process (ptrs, chans, n);
     mbcomp.process (ptrs, chans, n);
@@ -149,6 +162,18 @@ void MasterEngine::process (juce::AudioBuffer<float>& buffer, bool bypassed)
     delay.process (ptrs, chans, n);
     imager.process (ptrs, chans, n);
     agc.process (ptrs, chans, n);
+
+    /* plan output trim (make-up gain toward the loudness target) — before the
+       limiter so the ceiling still guards the boosted signal */
+    outGainSm.setTargetValue (dbToGain (plan.outputTrimDb));
+    if (outGainSm.isSmoothing() || plan.outputTrimDb != 0.0f)
+        for (int s = 0; s < n; ++s)
+        {
+            const float g = outGainSm.getNextValue();
+            for (int c = 0; c < chans; ++c)
+                ptrs[c][s] *= g;
+        }
+
     limiter.process (ptrs, chans, n);
     if (plan.limiter.softClip)
         clipper.process (ptrs, chans, n);

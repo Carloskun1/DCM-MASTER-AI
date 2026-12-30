@@ -25,6 +25,18 @@ Local analysis only — no cloud, no subscription, no external service.
 - 44.1–192 kHz, mono/stereo, 64-bit processing, 5 ms lookahead latency
   (only while the limiter stage is active)
 
+### Standalone workstation (v1.1)
+
+- IMPORT AUDIO: WAV, MP3, FLAC, AIFF, OGG with waveform, file name, duration,
+  sample rate, bit depth, channel count, input peak and integrated LUFS
+- Transport: play, pause, stop, restart, position, volume — hear the original
+  before mastering
+- MASTER MY TRACK on the whole file: LITE (fast) or PRO (multithreaded render
+  with a second loudness-calibration pass)
+- ORIGINAL/MASTERED A/B with optional loudness matching
+- Export WAV 16/24/32f, MP3 320 (needs `lame.exe` on PATH) or FLAC; the
+  original file is never overwritten
+
 ## Build (all platforms)
 
 Requirements: CMake ≥ 3.22, a C++17 compiler, and JUCE 8.0.15 pinned in
@@ -61,10 +73,10 @@ cmake --build build --target dcm_selftest -j4 && ./build/dcm_selftest
 
 ## Download (Windows x64)
 
-**Compiled Windows 64-bit VST3 + Standalone ZIP (v1.0.0):**
-<https://github.com/Carloskun1/DCM-MASTER-AI/releases/download/v1.0.0-windows-x64/DCM-MASTER-AI-Windows-x64-v1.0.0.zip>
+**Compiled Windows 64-bit VST3 + Standalone ZIP (v1.1.0):**
+<https://github.com/Carloskun1/DCM-MASTER-AI/releases/download/v1.1.0-windows-x64/DCM-MASTER-AI-Windows-x64-v1.1.0.zip>
 
-A copy lives in `dist/DCM-MASTER-AI-Windows-x64-v1.0.0.zip`. It contains
+A copy lives in `dist/DCM-MASTER-AI-Windows-x64-v1.1.0.zip`. It contains
 `VST3/DCM MASTER AI.vst3` (`Contents/x86_64-win/DCM MASTER AI.vst3`),
 `Standalone/DCM MASTER AI.exe` and `README.txt`. Built on the Windows runner
 with MSVC Release x64 (`cmake -B build-win -S . -G "Visual Studio 17 2022"
@@ -133,8 +145,9 @@ container has no display) passes all 21 VST3 checks: `SUCCESS`.
 `dist/` holds the compiled Linux VST3 + Standalone from this workspace.
 The CI workflow (`.github/workflows/build.yml`) builds Windows x64 Release
 (VST3 + Standalone), runs the self-test and pluginval, and packages the
-downloadable ZIP `DCM-MASTER-AI-Windows-x64-v1.0.0.zip` as the
-`DCM-MASTER-AI-Windows-x64-VST3` artifact (also attached to GitHub Releases).
+downloadable ZIP `DCM-MASTER-AI-Windows-x64-v1.1.0.zip` as the
+`DCM-MASTER-AI-Windows-x64-VST3` artifact (also attached to GitHub Releases
+by the `release` job when a `v*` tag is pushed).
 macOS builds VST3 + AU + Standalone on the macOS runner.
 
 ## Repo layout

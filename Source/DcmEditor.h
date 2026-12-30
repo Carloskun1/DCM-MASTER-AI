@@ -340,6 +340,103 @@ private:
     JUCE_LEAK_DETECTOR (ChainView)
 };
 
+/* Standalone workstation: original + mastered waveform lanes with playhead. */
+class StandaloneWaveView : public juce::Component
+{
+public:
+    StandaloneWaveView (DcmProcessor& p, StandaloneSession& s)
+        : proc (p), session (s) {}
+
+    void refresh()
+    {
+        const bool hasOrig = session.hasAudio();
+        const bool hasMast = session.hasMastered();
+        if (hasOrig != cachedOrig || hasMast != cachedMast)
+        {
+            cachedOrig = hasOrig;
+            cachedMast = hasMast;
+            if (hasOrig) session.getPeaks (false, origMin, origMax);
+            else { origMin.clear(); origMax.clear(); }
+            if (hasMast) session.getPeaks (true, mastMin, mastMax);
+            else { mastMin.clear(); mastMax.clear(); }
+        }
+        repaint();
+    }
+
+    void paint (juce::Graphics& g) override
+    {
+        auto area = getLocalBounds().toFloat();
+        g.fillAll (theme::panel());
+        g.setColour (theme::panelEdge());
+        g.drawRect (area, 1.0f);
+
+        auto inner = area.reduced (1.0f);
+        auto top = inner.removeFromTop (inner.getHeight() * 0.5f);
+        auto bot = inner;
+        drawLane (g, top, origMin, origMax, theme::blueHighlight(), "ORIGINAL");
+        drawLane (g, bot, mastMin, mastMax, theme::neonPurple(), "MASTERED");
+
+        g.setColour (theme::panelEdge().withAlpha (0.6f));
+        g.drawLine (area.getX(), top.getBottom(), area.getRight(), top.getBottom(), 1.0f);
+
+        const double dur = session.getDurationSeconds();
+        if (dur > 0.0)
+        {
+            const float frac = (float) juce::jlimit (0.0, 1.0, session.getPositionSeconds() / dur);
+            const float x = area.getX() + frac * area.getWidth();
+            g.setColour (theme::textPrimary().withAlpha (0.85f));
+            g.drawLine (x, area.getY(), x, area.getBottom(), 1.5f);
+        }
+    }
+
+    void mouseDown (const juce::MouseEvent& e) override { seek (e); }
+    void mouseDrag (const juce::MouseEvent& e) override { seek (e); }
+
+private:
+    void seek (const juce::MouseEvent& e)
+    {
+        if (session.hasAudio() && getWidth() > 0)
+            session.seekToFraction ((double) e.x / (double) getWidth());
+    }
+
+    static void drawLane (juce::Graphics& g, juce::Rectangle<float> r,
+                          const std::vector<float>& mn, const std::vector<float>& mx,
+                          juce::Colour col, const juce::String& name)
+    {
+        if (mn.empty() || mx.empty() || mn.size() != mx.size())
+        {
+            g.setColour (theme::textDim());
+            g.setFont (theme::font (10.0f));
+            g.drawText (name + "  -  no audio loaded", r.reduced (8.0f), juce::Justification::centredLeft);
+            return;
+        }
+
+        const float midY = r.getCentreY();
+        const float amp = r.getHeight() * 0.44f;
+        const int bins = (int) mn.size();
+        g.setColour (col.withAlpha (0.9f));
+        for (int i = 0; i < bins; ++i)
+        {
+            const float x0 = r.getX() + (float) i / (float) bins * r.getWidth();
+            const float x1 = r.getX() + (float) (i + 1) / (float) bins * r.getWidth();
+            const float yTop = midY - juce::jlimit (-1.0f, 1.0f, mx[(size_t) i]) * amp;
+            const float yBot = midY - juce::jlimit (-1.0f, 1.0f, mn[(size_t) i]) * amp;
+            g.fillRect (juce::Rectangle<float>::leftTopRightBottom (
+                x0, juce::jmin (yTop, yBot), juce::jmax (x1, x0 + 1.0f), juce::jmax (yTop, yBot) + 0.5f));
+        }
+
+        g.setColour (theme::textDim());
+        g.setFont (theme::font (9.5f, true));
+        g.drawText (name, r.reduced (6.0f, 3.0f), juce::Justification::topLeft);
+    }
+
+    DcmProcessor& proc;
+    StandaloneSession& session;
+    bool cachedOrig = false, cachedMast = false;
+    std::vector<float> origMin, origMax, mastMin, mastMax;
+    JUCE_LEAK_DETECTOR (StandaloneWaveView)
+};
+
 /* The main editor. */
 class DcmEditor : public juce::AudioProcessorEditor,
                   private juce::Timer
@@ -354,6 +451,14 @@ private:
     void timerCallback() override;
     void refreshStatusLabels();
 
+    /* standalone workstation */
+    void updateStandalone();
+    void chooseImportFile();
+    void chooseExportFile();
+    void startExportTo (const juce::File& target);
+    void updateMonitorButtons();
+    void showMessage (const juce::String& msg);
+
     DcmProcessor& proc;
     juce::TextButton masterButton { "MASTER MY TRACK" };
     juce::TextButton beforeAfter  { "AFTER" };
@@ -366,6 +471,20 @@ private:
     ChainView chain;
     std::vector<std::unique_ptr<MacroKnob>> knobs;
     juce::TextButton undoBtn { "UNDO" }, resetBtn { "RESET" };
+
+    /* workstation controls (only added to the hierarchy in the standalone app) */
+    juce::TextButton importButton { "IMPORT AUDIO" }, playBtn { "PLAY" }, stopBtn { "STOP" },
+                     restartBtn { "RESTART" }, originalBtn { "ORIGINAL" }, masteredBtn { "MASTERED" },
+                     loudnessBtn { "LOUDNESS MATCH" }, exportBtn { "EXPORT MASTER" }, cancelBtn { "CANCEL" };
+    juce::ComboBox wsModeBox, formatBox, rateBox;
+    juce::Label infoLabel, timeLabel, abLabel, volLabel;
+    juce::Slider positionSlider, volumeSlider;
+    double jobProgress = 0.0;
+    juce::ProgressBar progressBar { jobProgress };
+    std::unique_ptr<StandaloneWaveView> wsWave;
+    std::unique_ptr<juce::FileChooser> importChooser, exportChooser;
+    juce::String localMessage;
+    double localMessageUntil = 0.0;
 
     JUCE_LEAK_DETECTOR (DcmEditor)
 };
