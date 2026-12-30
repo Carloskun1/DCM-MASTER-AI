@@ -1,14 +1,6 @@
 #include "DcmProcessor.h"
 #include "DcmEditor.h"
-
-#if defined (JucePlugin_Build_Standalone) && JucePlugin_Build_Standalone \
-    && ! (defined (JucePlugin_Build_VST3) && JucePlugin_Build_VST3) \
-    && ! (defined (JucePlugin_Build_VST) && JucePlugin_Build_VST) \
-    && ! (defined (JucePlugin_Build_AU) && JucePlugin_Build_AU)
- #define DCM_STANDALONE_BUILD 1
-#else
- #define DCM_STANDALONE_BUILD 0
-#endif
+#include <juce_events/juce_events.h>
 
 namespace dcm
 {
@@ -88,7 +80,11 @@ DcmProcessor::DcmProcessor()
 
     bypassParam = getBypassParameter();
 
-    standaloneApp = DCM_STANDALONE_BUILD != 0;
+    // The plugin code is compiled once into a shared library that both the
+    // VST3 and the Standalone target link, so JucePlugin_Build_* macros are all
+    // set together there. JUCEApplicationBase::isStandaloneApp() is true only
+    // in the standalone executable (it has the JUCEApplication instance).
+    standaloneApp = juce::JUCEApplicationBase::isStandaloneApp();
     if (standaloneApp)
         session = std::make_unique<StandaloneSession>();
 }

@@ -220,16 +220,40 @@ bool resampleAudio (const juce::AudioBuffer<float>& in, double srIn, double srOu
     return true;
 }
 
-juce::String getExportExtension (ExportFormat f)
+namespace
+{
+
+bool isMp3ExportFormat (ExportFormat f) noexcept
+{
+    return f == ExportFormat::Mp3_128 || f == ExportFormat::Mp3_192
+        || f == ExportFormat::Mp3_256 || f == ExportFormat::Mp3_320;
+}
+
+int mp3BitrateKbps (ExportFormat f) noexcept
 {
     switch (f)
     {
-        case ExportFormat::Wav16:
-        case ExportFormat::Wav24:
-        case ExportFormat::Wav32Float: return ".wav";
-        case ExportFormat::Mp3_320:    return ".mp3";
-        case ExportFormat::Flac:       return ".flac";
+        case ExportFormat::Mp3_128: return 128;
+        case ExportFormat::Mp3_192: return 192;
+        case ExportFormat::Mp3_256: return 256;
+        case ExportFormat::Mp3_320: return 320;
+        default:                    return 320;
     }
+}
+
+} // namespace
+
+ExportFormat exportFormatFromIndex (int index)
+{
+    return (ExportFormat) juce::jlimit (0, numExportFormats - 1, index);
+}
+
+juce::String getExportExtension (ExportFormat f)
+{
+    if (isMp3ExportFormat (f))
+        return ".mp3";
+    if (f == ExportFormat::Flac16 || f == ExportFormat::Flac24)
+        return ".flac";
     return ".wav";
 }
 
@@ -240,8 +264,12 @@ juce::String getExportFormatName (ExportFormat f)
         case ExportFormat::Wav16:      return "WAV 16-bit";
         case ExportFormat::Wav24:      return "WAV 24-bit";
         case ExportFormat::Wav32Float: return "WAV 32-bit float";
+        case ExportFormat::Mp3_128:    return "MP3 128 kbps";
+        case ExportFormat::Mp3_192:    return "MP3 192 kbps";
+        case ExportFormat::Mp3_256:    return "MP3 256 kbps";
         case ExportFormat::Mp3_320:    return "MP3 320 kbps";
-        case ExportFormat::Flac:       return "FLAC";
+        case ExportFormat::Flac16:     return "FLAC 16-bit";
+        case ExportFormat::Flac24:     return "FLAC 24-bit";
     }
     return "WAV";
 }
@@ -253,15 +281,19 @@ int getExportBitDepth (ExportFormat f)
         case ExportFormat::Wav16:      return 16;
         case ExportFormat::Wav24:      return 24;
         case ExportFormat::Wav32Float: return 32;
-        case ExportFormat::Flac:       return 24;
+        case ExportFormat::Mp3_128:
+        case ExportFormat::Mp3_192:
+        case ExportFormat::Mp3_256:
         case ExportFormat::Mp3_320:    return 0;
+        case ExportFormat::Flac16:     return 16;
+        case ExportFormat::Flac24:     return 24;
     }
     return 16;
 }
 
 juce::Array<double> getSupportedExportRates (ExportFormat f)
 {
-    if (f == ExportFormat::Mp3_320)
+    if (isMp3ExportFormat (f))
         return { 44100.0, 48000.0 };
     return { 44100.0, 48000.0, 88200.0, 96000.0, 192000.0 };
 }
@@ -343,7 +375,7 @@ bool exportAudioFile (const juce::File& file,
     report (0.0f);
 
     double outRate = targetSampleRate > 0.0 ? targetSampleRate : sourceSampleRate;
-    if (format == ExportFormat::Mp3_320)
+    if (isMp3ExportFormat (format))
     {
         if (outRate != 44100.0 && outRate != 48000.0)
             outRate = juce::jmin (48000.0, juce::jmax (44100.0, outRate));
@@ -394,7 +426,7 @@ bool exportAudioFile (const juce::File& file,
 
     std::unique_ptr<juce::AudioFormatWriter> writer;
 
-    if (format == ExportFormat::Mp3_320)
+    if (isMp3ExportFormat (format))
     {
        #if JUCE_USE_LAME_AUDIO_FORMAT
         const juce::File lame = findLameExecutable();
@@ -406,13 +438,15 @@ bool exportAudioFile (const juce::File& file,
         }
         juce::LAMEEncoderAudioFormat lameFormat (lame);
         const auto opts = lameFormat.getQualityOptions();
+        const int kbps = mp3BitrateKbps (format);
+        const juce::String wanted = juce::String (kbps) + " Kb/s CBR";
         int qualityIndex = -1;
         for (int i = 0; i < opts.size(); ++i)
-            if (opts[i].contains ("320"))
+            if (opts[i] == wanted)
                 qualityIndex = i;
         if (qualityIndex < 0)
         {
-            error = "The LAME encoder does not offer a 320 kbps mode.";
+            error = "The LAME encoder does not offer a " + juce::String (kbps) + " kbps mode.";
             return false;
         }
         auto options = juce::AudioFormatWriterOptions{}
@@ -427,7 +461,7 @@ bool exportAudioFile (const juce::File& file,
         return false;
        #endif
     }
-    else if (format == ExportFormat::Flac)
+    else if (format == ExportFormat::Flac16 || format == ExportFormat::Flac24)
     {
         juce::FlacAudioFormat flac;
         const auto options = juce::AudioFormatWriterOptions{}

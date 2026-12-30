@@ -21,9 +21,16 @@ enum class ExportFormat
     Wav16 = 0,
     Wav24,
     Wav32Float,
+    Mp3_128,
+    Mp3_192,
+    Mp3_256,
     Mp3_320,
-    Flac
+    Flac16,
+    Flac24
 };
+
+constexpr int numExportFormats = 9;
+ExportFormat exportFormatFromIndex (int index);
 
 struct AudioFileMeasurement
 {

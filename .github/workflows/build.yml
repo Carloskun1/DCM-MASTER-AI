@@ -5,6 +5,14 @@ on:
   pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
+env:
+  DCM_VERSION: "1.2.0"
+  LAME_URL: "https://github.com/brunoz78/lame-4.1-windows/releases/download/v4.1/lame-4.1-win64.zip"
+  LAME_SHA256: "aee3eb439dc20b9031fc895d1d37e832bcf91e72359e404e91f9dfe519976278"
+
 jobs:
   linux:
     runs-on: ubuntu-24.04
@@ -18,7 +26,7 @@ jobs:
             libasound2-dev libfreetype6-dev libfontconfig1-dev \
             libx11-dev libxcomposite-dev libxcursor-dev libxext-dev \
             libxinerama-dev libxrandr-dev libxrender-dev libglu1-mesa-dev \
-            pkg-config
+            pkg-config lame xvfb x11-utils xdotool imagemagick
 
       - name: Fetch JUCE 8.0.15
         run: git clone --depth 1 --branch 8.0.15 https://github.com/juce-framework/JUCE.git ThirdParty/JUCE
@@ -32,6 +40,24 @@ jobs:
       - name: Run DSP/AI self-test
         run: ./build/dcm_selftest
 
+      - name: Smoke-test standalone GUI (Xvfb screenshot)
+        run: |
+          Xvfb :99 -screen 0 1280x800x24 -nolisten tcp &
+          XVFB_PID=$!
+          sleep 2
+          DISPLAY=:99 "build/DcmMasterAi_artefacts/Release/Standalone/DCM MASTER AI" &
+          APP_PID=$!
+          sleep 6
+          if ! kill -0 "$APP_PID" 2>/dev/null; then echo "standalone exited early"; exit 1; fi
+          WIN=$(DISPLAY=:99 xdotool search --onlyvisible --name "DCM MASTER AI" | head -1)
+          if [ -z "$WIN" ]; then echo "standalone window not found"; exit 1; fi
+          DISPLAY=:99 xdotool getwindowgeometry "$WIN"
+          DISPLAY=:99 import -window "$WIN" build/standalone-ui-linux.png \
+            || DISPLAY=:99 import -window root build/standalone-ui-linux.png
+          kill "$APP_PID" "$XVFB_PID" 2>/dev/null || true
+          test -s build/standalone-ui-linux.png
+          identify build/standalone-ui-linux.png
+
       - name: Validate VST3 with pluginval
         run: |
           curl -sSL -o /tmp/pluginval.zip https://github.com/Tracktion/pluginval/releases/latest/download/pluginval_Linux.zip
@@ -39,6 +65,11 @@ jobs:
           chmod +x /tmp/pluginval/pluginval
           /tmp/pluginval/pluginval --validate "build/DcmMasterAi_artefacts/Release/VST3/DCM MASTER AI.vst3" \
             --strictness-level 10 --skip-gui-tests --timeout-ms 60000
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DCM-MASTER-AI-Standalone-UI-Linux
+          path: build/standalone-ui-linux.png
 
       - uses: actions/upload-artifact@v4
         with:
@@ -52,6 +83,9 @@ jobs:
 
       - name: Fetch JUCE 8.0.15
         run: git clone --depth 1 --branch 8.0.15 https://github.com/juce-framework/JUCE.git ThirdParty/JUCE
+
+      - name: Install LAME encoder (MP3 export)
+        run: brew install lame
 
       - name: Configure
         run: cmake -B build -S . -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
@@ -75,19 +109,78 @@ jobs:
       - name: Fetch JUCE 8.0.15
         run: git clone --depth 1 --branch 8.0.15 https://github.com/juce-framework/JUCE.git ThirdParty/JUCE
 
+      - name: Fetch LAME encoder (MP3 export, SHA-256 verified)
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri "${{ env.LAME_URL }}" -OutFile lame.zip
+          $hash = (Get-FileHash lame.zip -Algorithm SHA256).Hash.ToLower()
+          if ($hash -ne "${{ env.LAME_SHA256 }}") { throw "LAME zip SHA-256 mismatch: $hash" }
+          Expand-Archive -Path lame.zip -DestinationPath lame -Force
+          $lameExe = Get-ChildItem -Path lame -Recurse -Filter "lame.exe" | Select-Object -First 1
+          if (-not $lameExe) { throw "lame.exe not found in LAME package" }
+          $lameExe | Select-Object FullName, Length
+
       - name: Configure (Windows x64 Release)
         run: cmake -B build-win -S . -G "Visual Studio 17 2022" -A x64 -DCMAKE_BUILD_TYPE=Release
 
       - name: Build VST3, Standalone and self-test (Release x64)
         run: cmake --build build-win --config Release --parallel --target DcmMasterAi_VST3 DcmMasterAi_Standalone dcm_selftest
 
-      - name: Run DSP/AI self-test
+      - name: Run DSP/AI self-test (real MP3 export via LAME)
         shell: pwsh
         run: |
           $exe = Get-ChildItem -Path build-win -Recurse -Filter dcm_selftest.exe | Select-Object -First 1
           if (-not $exe) { throw "dcm_selftest.exe not found" }
+          $lame = Get-ChildItem -Path lame -Recurse -Filter "lame.exe" | Select-Object -First 1
+          $env:DCM_LAME_PATH = $lame.FullName
           & $exe.FullName
           if ($LASTEXITCODE -ne 0) { throw "self-test failed ($LASTEXITCODE)" }
+
+      - name: Smoke-test standalone GUI (screenshot)
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem -Path build-win -Recurse -Filter "DCM MASTER AI.exe" | Select-Object -First 1
+          if (-not $exe) { throw "DCM MASTER AI.exe not found" }
+          Add-Type -AssemblyName System.Drawing
+          Add-Type @"
+          using System;
+          using System.Runtime.InteropServices;
+          public class Win32Capture {
+            [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr hwnd, IntPtr hdcBlt, uint nFlags);
+            [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hwnd, out RECT rect);
+            [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
+          }
+          "@
+          $p = Start-Process -FilePath $exe.FullName -PassThru
+          $deadline = (Get-Date).AddSeconds(30)
+          while ((Get-Date) -lt $deadline) {
+            $p.Refresh()
+            if ($p.MainWindowHandle -ne 0) { break }
+            Start-Sleep -Milliseconds 250
+          }
+          if ($p.MainWindowHandle -eq 0) { $p.Kill(); throw "Standalone window did not appear" }
+          Start-Sleep -Seconds 3
+          $p.Refresh()
+          Write-Host "Window title: $($p.MainWindowTitle)  handle: $($p.MainWindowHandle)"
+          if ($p.MainWindowTitle -notmatch "DCM MASTER AI") { $p.Kill(); throw "Unexpected window title" }
+          $rect = New-Object Win32Capture+RECT
+          [Win32Capture]::GetWindowRect($p.MainWindowHandle, [ref]$rect) | Out-Null
+          $w = $rect.Right - $rect.Left
+          $h = $rect.Bottom - $rect.Top
+          Write-Host "Window size: ${w}x${h}"
+          if ($w -lt 600 -or $h -lt 400) { $p.Kill(); throw "Window too small: ${w}x${h}" }
+          $bmp = New-Object System.Drawing.Bitmap $w, $h
+          $g = [System.Drawing.Graphics]::FromImage($bmp)
+          $hdc = $g.GetHdc()
+          [Win32Capture]::PrintWindow($p.MainWindowHandle, $hdc, 2) | Out-Null
+          $g.ReleaseHdc($hdc)
+          $g.Dispose()
+          $bmp.Save("$PWD/standalone-ui-windows.png", [System.Drawing.Imaging.ImageFormat]::Png)
+          $bmp.Dispose()
+          $p.CloseMainWindow() | Out-Null
+          Start-Sleep -Seconds 1
+          if (-not $p.HasExited) { $p.Kill() }
+          Get-Item standalone-ui-windows.png | Select-Object FullName, Length
 
       - name: Validate VST3 with pluginval
         shell: pwsh
@@ -106,23 +199,32 @@ jobs:
       - name: Package VST3 + Standalone ZIP
         shell: pwsh
         run: |
+          $ver = "${{ env.DCM_VERSION }}"
           $vst = Get-ChildItem -Path build-win -Recurse -Directory -Filter "DCM MASTER AI.vst3" | Select-Object -First 1
           if (-not $vst) { throw "DCM MASTER AI.vst3 not found" }
           $standalone = Get-ChildItem -Path build-win -Recurse -Filter "DCM MASTER AI.exe" | Select-Object -First 1
+          if (-not $standalone) { throw "DCM MASTER AI.exe not found" }
+          $lameExe = Get-ChildItem -Path lame -Recurse -Filter "lame.exe" | Select-Object -First 1
+          $lameDir = $lameExe.Directory
           $stage = "package/DCM MASTER AI"
           New-Item -ItemType Directory -Force -Path "$stage/VST3" | Out-Null
           Copy-Item -Recurse $vst.FullName "$stage/VST3/DCM MASTER AI.vst3"
-          if ($standalone) {
-            New-Item -ItemType Directory -Force -Path "$stage/Standalone" | Out-Null
-            Copy-Item $standalone.FullName "$stage/Standalone/DCM MASTER AI.exe"
+          New-Item -ItemType Directory -Force -Path "$stage/Standalone" | Out-Null
+          Copy-Item $standalone.FullName "$stage/Standalone/DCM MASTER AI.exe"
+          Copy-Item $lameExe.FullName "$stage/Standalone/lame.exe"
+          foreach ($doc in @("COPYING", "NOTICE.md", "README.txt")) {
+            $f = Get-ChildItem -Path $lameDir.FullName -Filter $doc | Select-Object -First 1
+            if ($f) { Copy-Item $f.FullName "$stage/Standalone/LAME-$doc" }
           }
           $readme = @'
-          DCM MASTER AI v1.1.0 - Windows x64
+          DCM MASTER AI v${{ env.DCM_VERSION }} - Windows x64
           ==================================
 
           PACKAGE CONTENTS
-            VST3\DCM MASTER AI.vst3   - VST3 plugin (64-bit)
+            VST3\DCM MASTER AI.vst3      - VST3 plugin (64-bit)
             Standalone\DCM MASTER AI.exe - standalone mastering workstation
+            Standalone\lame.exe          - LAME MP3 encoder used by EXPORT MASTER
+            Standalone\LAME-COPYING, LAME-NOTICE.md - LAME license files
 
           INSTALL (FL Studio, Ableton Live, Cubase, Studio One, REAPER, ...)
             1. Close your DAW.
@@ -134,7 +236,7 @@ jobs:
             4. Insert "DCM MASTER AI" from the VST3 list on a mixer channel
                (usually the Master channel).
 
-          USE
+          USE (VST3 PLUGIN)
             1. Play the track through the plugin for a couple of seconds.
             2. Press MASTER MY TRACK: the analyzer measures the audio and applies
                an automatic chain (parametric/dynamic EQ, compressor, reverb,
@@ -144,34 +246,45 @@ jobs:
             4. BEFORE / AFTER toggles the host bypass parameter for A/B.
             5. Plugin state is saved with your project.
 
-          STANDALONE WORKSTATION (v1.1)
-            Run "DCM MASTER AI.exe", choose your audio device, then:
-            1. IMPORT AUDIO: load WAV, MP3, FLAC, AIFF or OGG. The waveform,
-               file name, duration, sample rate, bit depth, channel count,
-               input peak and integrated LUFS are shown.
-            2. Listen to the original with PLAY / PAUSE / STOP / RESTART and
-               the position bar and volume control.
-            3. Press MASTER MY TRACK: the whole file is analyzed and mastered
-               (LITE or PRO quality). A/B ORIGINAL and MASTERED, optionally
-               loudness-matched.
-            4. EXPORT the master as WAV 16/24/32f, MP3 320 or FLAC. The
-               original file is never overwritten.
-            MP3 export needs the LAME encoder (lame.exe) on your PATH.
+          USE (STANDALONE WORKSTATION)
+            Run "DCM MASTER AI.exe" and keep "lame.exe" in the same folder
+            (MP3 export uses it).
+            1. IMPORT AUDIO (or OPEN FILE, or drag and drop an audio file onto
+               the window): WAV, MP3, FLAC, AIFF or OGG. The waveform, file
+               name, duration, format, sample rate, bit depth, channels, input
+               peak and integrated LUFS are shown.
+            2. Listen to the original: PLAY, PAUSE, STOP, RESTART, click the
+               waveform/position bar to scrub, and set the monitor volume.
+            3. Press MASTER MY TRACK: the entire file is analyzed and mastered
+               with the real DSP engine (EQ, compression, bass control, vocal
+               clarity, saturation, stereo image, limiter). LITE or PRO quality.
+               BEFORE / AFTER switches between original and mastered audio,
+               optionally loudness-matched.
+            4. Press EXPORT MASTER: choose WAV 16/24/32-bit float, MP3 128,
+               192, 256 or 320 kbps, or FLAC 16/24-bit; choose the sample rate
+               and destination folder. The original file is never overwritten.
 
           REQUIREMENTS
             Windows 10/11 64-bit, 64-bit VST3 host, sample rates 44.1-192 kHz.
             Built with JUCE 8.0.15 (MSVC Release x64). Checked in CI with
-            dcm_selftest and pluginval (strictness 10, GUI tests skipped).
+            dcm_selftest (import, playback, offline mastering, WAV/FLAC/MP3
+            export) and pluginval (strictness 10, GUI tests skipped).
           '@
           Set-Content -Path "$stage/README.txt" -Value $readme -Encoding UTF8
-          Compress-Archive -Path "package/DCM MASTER AI" -DestinationPath "DCM-MASTER-AI-Windows-x64-v1.1.0.zip" -Force
-          Get-ChildItem -Recurse "$stage/VST3/DCM MASTER AI.vst3" | Select-Object FullName, Length
-          Get-Item "DCM-MASTER-AI-Windows-x64-v1.1.0.zip" | Select-Object FullName, Length
+          $zip = "DCM-MASTER-AI-Windows-x64-v$ver.zip"
+          Compress-Archive -Path "package/DCM MASTER AI" -DestinationPath $zip -Force
+          Get-ChildItem -Recurse "$stage" | Select-Object FullName, Length
+          Get-Item $zip | Select-Object FullName, Length
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DCM-MASTER-AI-Standalone-UI-Windows
+          path: standalone-ui-windows.png
 
       - uses: actions/upload-artifact@v4
         with:
           name: DCM-MASTER-AI-Windows-x64-VST3
-          path: DCM-MASTER-AI-Windows-x64-v1.1.0.zip
+          path: DCM-MASTER-AI-Windows-x64-v${{ env.DCM_VERSION }}.zip
 
       - uses: actions/upload-artifact@v4
         with:
@@ -179,9 +292,9 @@ jobs:
           path: build-win/DcmMasterAi_artefacts/Release/**
 
   release:
-    # Publishes the Windows ZIP when a v* tag is pushed (e.g. v1.1.0-windows-x64)
+    # Publishes the Windows ZIP when a v* tag is pushed (e.g. v1.2.0-windows-x64)
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [windows]
+    needs: [linux, windows]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -195,7 +308,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           gh release create "${{ github.ref_name }}" \
-            "DCM-MASTER-AI-Windows-x64-v1.1.0.zip" \
+            "DCM-MASTER-AI-Windows-x64-v${{ env.DCM_VERSION }}.zip" \
             --title "DCM MASTER AI ${{ github.ref_name }} (Windows x64)" \
-            --notes "VST3 plugin and standalone mastering workstation. See README.txt inside the ZIP for installation." \
+            --notes "VST3 plugin and standalone mastering workstation (IMPORT AUDIO / OPEN FILE, drag and drop, playback, MASTER MY TRACK, EXPORT MASTER to WAV/MP3/FLAC). See README.txt inside the ZIP for installation." \
             --clobber

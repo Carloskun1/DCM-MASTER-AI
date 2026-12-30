@@ -25,16 +25,18 @@ Local analysis only — no cloud, no subscription, no external service.
 - 44.1–192 kHz, mono/stereo, 64-bit processing, 5 ms lookahead latency
   (only while the limiter stage is active)
 
-### Standalone workstation (v1.1)
+### Standalone workstation (v1.2)
 
-- IMPORT AUDIO: WAV, MP3, FLAC, AIFF, OGG with waveform, file name, duration,
-  sample rate, bit depth, channel count, input peak and integrated LUFS
-- Transport: play, pause, stop, restart, position, volume — hear the original
-  before mastering
+- IMPORT AUDIO / OPEN FILE, or drag and drop a file onto the window: WAV, MP3,
+  FLAC, AIFF, OGG with waveform, file name, duration, format, sample rate,
+  bit depth, channel count, input peak and integrated LUFS
+- Transport: play, pause, stop, restart, waveform scrubbing, position, volume —
+  hear the original before mastering
 - MASTER MY TRACK on the whole file: LITE (fast) or PRO (multithreaded render
   with a second loudness-calibration pass)
 - ORIGINAL/MASTERED A/B with optional loudness matching
-- Export WAV 16/24/32f, MP3 320 (needs `lame.exe` on PATH) or FLAC; the
+- EXPORT MASTER: WAV 16/24/32f, MP3 128/192/256/320 kbps (LAME, bundled next
+  to the Windows EXE) or FLAC 16/24-bit, with sample-rate choice; the
   original file is never overwritten
 
 ## Build (all platforms)

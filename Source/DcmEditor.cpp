@@ -3,6 +3,14 @@
 namespace dcm
 {
 
+namespace
+{
+bool isSupportedAudioFile (const juce::File& f)
+{
+    return f.existsAsFile() && f.hasFileExtension ("wav;aif;aiff;flac;ogg;mp3");
+}
+}
+
 DcmEditor::DcmEditor (DcmProcessor& p)
     : juce::AudioProcessorEditor (p), proc (p),
       spectrum (p), meters (p), waveIn (p, false), waveOut (p, true), chain (p)
@@ -22,7 +30,7 @@ DcmEditor::DcmEditor (DcmProcessor& p)
                 return;
             if (! s->getInfo().hasAudio)
             {
-                showMessage ("Import an audio file first (IMPORT AUDIO).");
+                showMessage ("Import an audio file first (IMPORT AUDIO / OPEN FILE).");
                 return;
             }
             proc.triggerMasterMyTrack();
@@ -136,6 +144,8 @@ DcmEditor::DcmEditor (DcmProcessor& p)
 
         styleBtn (importButton, theme::deepPurple(), theme::textPrimary());
         importButton.onClick = [this] { chooseImportFile(); };
+        styleBtn (openButton, theme::panel(), theme::blueHighlight(), theme::blueHighlight(), theme::background());
+        openButton.onClick = [this] { chooseImportFile(); };
 
         styleBtn (playBtn, theme::panel(), theme::textPrimary());
         playBtn.onClick = [this]
@@ -201,16 +211,13 @@ DcmEditor::DcmEditor (DcmProcessor& p)
         };
         addAndMakeVisible (wsModeBox);
 
-        formatBox.addItem ("WAV 16-bit", 1);
-        formatBox.addItem ("WAV 24-bit", 2);
-        formatBox.addItem ("WAV 32-bit float", 3);
-        formatBox.addItem ("MP3 320 kbps", 4);
-        formatBox.addItem ("FLAC", 5);
-        formatBox.setSelectedId (1, juce::dontSendNotification);
+        for (int i = 0; i < numExportFormats; ++i)
+            formatBox.addItem (getExportFormatName (exportFormatFromIndex (i)), i + 1);
+        formatBox.setSelectedId (1, juce::dontSendNotification);   // WAV 16-bit
         formatBox.onChange = [this]
         {
             rateBox.clear (juce::dontSendNotification);
-            const auto fmt = (ExportFormat) juce::jlimit (0, 4, formatBox.getSelectedId() - 1);
+            const auto fmt = exportFormatFromIndex (formatBox.getSelectedId() - 1);
             const auto rates = getSupportedExportRates (fmt);
             for (double r : rates)
                 rateBox.addItem (juce::String (r / 1000.0, 1) + " kHz", (int) std::round (r));
@@ -305,9 +312,35 @@ void DcmEditor::paint (juce::Graphics& g)
     {
         g.setColour (theme::blueHighlight());
         g.setFont (theme::font (10.5f, true));
-        g.drawText ("STANDALONE WORKSTATION  v1.1", header.removeFromLeft (300.0f),
+        g.drawText ("STANDALONE WORKSTATION  v1.2", header.removeFromLeft (300.0f),
                     juce::Justification::centredLeft);
     }
+}
+
+void DcmEditor::paintOverChildren (juce::Graphics& g)
+{
+    if (! dropHighlight)
+        return;
+
+    const auto bounds = getLocalBounds().toFloat().reduced (6.0f);
+    g.setColour (theme::background().withAlpha (0.84f));
+    g.fillRoundedRectangle (bounds, 12.0f);
+
+    juce::Path outline;
+    outline.addRoundedRectangle (bounds, 12.0f);
+    juce::Path dashed;
+    const float dashes[] = { 12.0f, 7.0f };
+    juce::PathStrokeType (2.5f).createDashedStroke (dashed, outline, dashes, 2);
+    g.setColour (theme::neonPurple());
+    g.fillPath (dashed);
+
+    g.setFont (theme::font (24.0f, true));
+    g.drawText ("DROP AUDIO FILE TO IMPORT", bounds.withTrimmedBottom (40.0f),
+                juce::Justification::centred);
+    g.setColour (theme::blueHighlight());
+    g.setFont (theme::font (12.5f));
+    g.drawText ("WAV  -  MP3  -  FLAC  -  AIFF  -  OGG", bounds.withTrimmedTop (48.0f),
+                juce::Justification::centred);
 }
 
 void DcmEditor::resized()
@@ -326,7 +359,8 @@ void DcmEditor::resized()
 
         auto ws = area.removeFromTop (272).reduced (10, 4);
         auto r1 = ws.removeFromTop (32);
-        importButton.setBounds (r1.removeFromLeft (160).reduced (0, 2));
+        importButton.setBounds (r1.removeFromLeft (140).reduced (0, 2));
+        openButton.setBounds (r1.removeFromLeft (112).reduced (4, 2));
         wsModeBox.setBounds (r1.removeFromRight (120).reduced (4, 2));
         infoLabel.setBounds (r1.reduced (10, 0));
 
@@ -483,19 +517,75 @@ void DcmEditor::chooseImportFile()
         {
             const auto file = fc.getResult();
             if (file == juce::File()) return;
-            auto* ss = proc.getSession();
-            if (ss == nullptr) return;
-            juce::String err;
-            if (ss->importAudio (file, err))
-            {
-                showMessage ("Imported " + file.getFileName() + ": press PLAY to listen, MASTER MY TRACK to master.");
-                updateMonitorButtons();
-            }
-            else
-            {
-                showMessage ("Import failed: " + err);
-            }
+            importFromFile (file);
         });
+}
+
+void DcmEditor::importFromFile (const juce::File& file)
+{
+    auto* ss = proc.getSession();
+    if (ss == nullptr) return;
+    if (ss->isBusy())
+    {
+        showMessage ("Wait for the current job to finish or cancel it first.");
+        return;
+    }
+
+    juce::String err;
+    if (ss->importAudio (file, err))
+    {
+        showMessage ("Imported " + file.getFileName() + ": press PLAY to listen, MASTER MY TRACK to master.");
+        updateMonitorButtons();
+    }
+    else
+    {
+        showMessage ("Import failed: " + err);
+    }
+}
+
+bool DcmEditor::isInterestedInFileDrag (const juce::StringArray& files)
+{
+    auto* s = proc.getSession();
+    if (s == nullptr || s->isBusy()) return false;
+
+    for (const auto& path : files)
+        if (isSupportedAudioFile (juce::File (path)))
+            return true;
+    return false;
+}
+
+void DcmEditor::fileDragEnter (const juce::StringArray& files, int, int)
+{
+    if (isInterestedInFileDrag (files) && ! dropHighlight)
+    {
+        dropHighlight = true;
+        repaint();
+    }
+}
+
+void DcmEditor::fileDragExit (const juce::StringArray&)
+{
+    if (dropHighlight)
+    {
+        dropHighlight = false;
+        repaint();
+    }
+}
+
+void DcmEditor::filesDropped (const juce::StringArray& files, int, int)
+{
+    dropHighlight = false;
+    repaint();
+
+    for (const auto& path : files)
+    {
+        const juce::File file (path);
+        if (isSupportedAudioFile (file))
+        {
+            importFromFile (file);
+            return;
+        }
+    }
 }
 
 void DcmEditor::chooseExportFile()
@@ -509,7 +599,7 @@ void DcmEditor::chooseExportFile()
         return;
     }
 
-    const auto fmt = (ExportFormat) juce::jlimit (0, 4, formatBox.getSelectedId() - 1);
+    const auto fmt = exportFormatFromIndex (formatBox.getSelectedId() - 1);
     const auto ext = getExportExtension (fmt);
     const juce::File original (info.filePath);
     const juce::File suggested = original.existsAsFile()
@@ -535,7 +625,7 @@ void DcmEditor::startExportTo (const juce::File& target)
     auto* s = proc.getSession();
     if (s == nullptr) return;
 
-    const auto fmt = (ExportFormat) juce::jlimit (0, 4, formatBox.getSelectedId() - 1);
+    const auto fmt = exportFormatFromIndex (formatBox.getSelectedId() - 1);
     const double rate = rateBox.getSelectedId() > 0 ? (double) rateBox.getSelectedId() : 48000.0;
 
     juce::String err;
@@ -560,6 +650,7 @@ void DcmEditor::updateStandalone()
     }
 
     importButton.setEnabled (! busy);
+    openButton.setEnabled (! busy);
     exportBtn.setEnabled (! busy && info.hasMastered);
     masterButton.setEnabled (! busy);
     masterButton.setButtonText (s->isMastering() ? "MASTERING..."
@@ -585,18 +676,28 @@ void DcmEditor::updateStandalone()
 
     if (info.hasAudio)
     {
+        auto formatName = info.formatName.upToFirstOccurrenceOf (" ", false, false).toUpperCase();
+        if (formatName.containsIgnoreCase ("OGG"))
+            formatName = "OGG";
+        if (formatName.isEmpty())
+            formatName = juce::File (info.filePath).getFileExtension().trimCharactersAtStart (".").toUpperCase();
+
+        const juce::String channels = info.numChannels == 1 ? "mono"
+                                   : info.numChannels == 2 ? "stereo"
+                                   : juce::String (info.numChannels) + " ch";
+
         juce::String t;
-        t << info.fileName << "  |  " << juce::String (info.durationSec, 1) << " s  |  "
-          << juce::String (info.sampleRate / 1000.0, 1) << " kHz  |  "
+        t << info.fileName << "  |  " << fmtTime (info.durationSec) << "  |  " << formatName
+          << "  |  " << juce::String (info.sampleRate / 1000.0, 1) << " kHz  |  "
           << (info.bitDepth > 0 ? juce::String (info.bitDepth) + "-bit" : juce::String ("bit depth n/a"))
-          << "  |  " << (info.numChannels == 1 ? "mono" : "stereo")
+          << "  |  " << channels
           << "  |  Peak " << juce::String (info.original.peakDb, 1) << " dB"
           << "  |  " << juce::String (info.original.lufs, 1) << " LUFS";
         infoLabel.setText (t, juce::dontSendNotification);
     }
     else
     {
-        infoLabel.setText ("No audio loaded  |  press IMPORT AUDIO (WAV, MP3, FLAC, AIFF, OGG)",
+        infoLabel.setText ("No audio loaded  |  press IMPORT AUDIO / OPEN FILE or drop a WAV, MP3, FLAC, AIFF, OGG file here",
                            juce::dontSendNotification);
     }
 

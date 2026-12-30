@@ -27,6 +27,7 @@
 #include "../Source/AI/DcmAnalyzer.h"
 #include "../Source/Offline/DcmAudioFile.h"
 #include "../Source/Offline/DcmOfflineMaster.h"
+#include "../Source/Standalone/DcmStandaloneSession.h"
 
 using namespace dcm;
 
@@ -540,7 +541,7 @@ int main()
         // Write the mix as a real 16-bit WAV, then import it through the same
         // code path the standalone app uses.
         const juce::File dir = juce::File::getSpecialLocation (juce::File::tempDirectory)
-                                   .getChildFile ("dcm_selftest_v110");
+                                   .getChildFile ("dcm_selftest_v120");
         dir.deleteRecursively();
         dir.createDirectory();
         const juce::File wav = dir.getChildFile ("source.wav");
@@ -590,31 +591,253 @@ int main()
         CHECK (pro.calibrated && (atTarget || peakLimited),
                "PRO master calibrates to the target or rides the true-peak ceiling");
 
-        // Export round-trip: 16-bit WAV out, then re-import.
+        // Every export choice exposed in the UI maps to a valid format.
+        bool formatsOk = true;
+        const char* expectedExt[] = { ".wav", ".wav", ".wav", ".mp3", ".mp3", ".mp3", ".mp3", ".flac", ".flac" };
+        const int expectedBits[]  = { 16, 24, 32, 0, 0, 0, 0, 16, 24 };
+        for (int i = 0; i < numExportFormats; ++i)
+        {
+            const auto f = exportFormatFromIndex (i);
+            if ((int) f != i || getExportExtension (f) != expectedExt[i]
+                || getExportBitDepth (f) != expectedBits[i]
+                || getExportFormatName (f).isEmpty())
+                formatsOk = false;
+        }
+        CHECK (formatsOk, "all 9 export choices map to the right extension, bit depth and name");
+        CHECK (exportFormatFromIndex (-5) == ExportFormat::Wav16
+                   && exportFormatFromIndex (99) == ExportFormat::Flac24,
+               "export format index is clamped to the available choices");
+
+        // Export round-trip: 16-bit and 24-bit WAV out, then re-import.
         const juce::File outWav = dir.getChildFile ("mastered.wav");
         CHECK (exportAudioFile (outWav, result.mastered, rate, ExportFormat::Wav16, rate,
                                 "selftest", {}, err, {}),
-               "WAV export succeeds");
+               "WAV 16-bit export succeeds");
         LoadedAudio reloaded;
         CHECK (loadAudioFile (outWav, reloaded, err)
                    && reloaded.numSamples == loaded.numSamples && reloaded.bitDepth == 16,
-               "exported WAV re-imports with identical length and bit depth");
+               "exported WAV 16-bit re-imports with identical length and bit depth");
+
+        const juce::File outWav24 = dir.getChildFile ("mastered24.wav");
+        CHECK (exportAudioFile (outWav24, result.mastered, rate, ExportFormat::Wav24, rate,
+                                "selftest", {}, err, {}),
+               "WAV 24-bit export succeeds");
+        LoadedAudio reloaded24;
+        CHECK (loadAudioFile (outWav24, reloaded24, err)
+                   && reloaded24.numSamples == loaded.numSamples && reloaded24.bitDepth == 24,
+               "exported WAV 24-bit re-imports with identical length and bit depth");
+
+        // FLAC 16-bit and 24-bit export, then re-import.
+        const juce::File outFlac16 = dir.getChildFile ("mastered16.flac");
+        CHECK (exportAudioFile (outFlac16, result.mastered, rate, ExportFormat::Flac16, rate,
+                                "selftest", {}, err, {}),
+               "FLAC 16-bit export succeeds");
+        LoadedAudio reloadedFlac16;
+        CHECK (loadAudioFile (outFlac16, reloadedFlac16, err)
+                   && reloadedFlac16.numSamples == loaded.numSamples
+                   && reloadedFlac16.bitDepth == 16
+                   && reloadedFlac16.formatName.containsIgnoreCase ("flac"),
+               "exported FLAC 16-bit re-imports with identical length and bit depth");
+
+        const juce::File outFlac24 = dir.getChildFile ("mastered24.flac");
+        CHECK (exportAudioFile (outFlac24, result.mastered, rate, ExportFormat::Flac24, rate,
+                                "selftest", {}, err, {}),
+               "FLAC 24-bit export succeeds");
+        LoadedAudio reloadedFlac24;
+        CHECK (loadAudioFile (outFlac24, reloadedFlac24, err)
+                   && reloadedFlac24.numSamples == loaded.numSamples
+                   && reloadedFlac24.bitDepth == 24,
+               "exported FLAC 24-bit re-imports with identical length and bit depth");
 
         // A/B loudness match attenuates only; a safe output name never clobbers the source.
         float gOrig = 0.0f, gMast = 0.0f;
         computeLoudnessMatchGains (-20.0f, -16.0f, gOrig, gMast);
         CHECK (gOrig == 0.0f && std::abs (gMast + 4.0f) < 0.05f,
                "loudness match attenuates the louder side only");
-        CHECK (makeSafeMasteredFile (wav, ExportFormat::Wav16) != wav,
+        CHECK (makeSafeMasteredFile (wav, ExportFormat::Wav16) != wav
+                   && makeSafeMasteredFile (wav, ExportFormat::Flac24) != wav,
                "default export path never overwrites the source file");
 
-        // MP3 export fails with a clear error when no LAME encoder exists.
-        const juce::File mp3 = dir.getChildFile ("mastered.mp3");
-        juce::String mp3Err;
-        const bool mp3Ok = exportAudioFile (mp3, result.mastered, rate, ExportFormat::Mp3_320,
-                                            rate, "selftest", {}, mp3Err, {});
-        CHECK ((mp3Ok || mp3Err.isNotEmpty()), "MP3 export without LAME fails with an error message");
+        // MP3 export: real LAME encode at two bitrates when LAME is available,
+        // otherwise a clear error message (never a silent fake file).
+        const juce::File lame = findLameExecutable();
+        if (lame.existsAsFile())
+        {
+            std::printf ("      LAME: %s\n", lame.getFullPathName().toRawUTF8());
+            const ExportFormat mp3Formats[] = { ExportFormat::Mp3_128, ExportFormat::Mp3_320 };
+            for (auto fmt : mp3Formats)
+            {
+                const juce::File mp3 = dir.getChildFile (fmt == ExportFormat::Mp3_128
+                                                             ? "mastered128.mp3" : "mastered320.mp3");
+                juce::String mp3Err;
+                const bool mp3Ok = exportAudioFile (mp3, result.mastered, rate, fmt, rate,
+                                                    "selftest", {}, mp3Err, {});
+                if (! mp3Ok)
+                    std::printf ("      MP3 export error: %s\n", mp3Err.toRawUTF8());
+                LoadedAudio mp3Loaded;
+                juce::String loadErr;
+                const bool mp3Read = mp3Ok && loadAudioFile (mp3, mp3Loaded, loadErr);
+                const double durDiff = mp3Read
+                    ? std::abs (mp3Loaded.durationSeconds() - loaded.durationSeconds()) : 99.0;
+                CHECK (mp3Ok && mp3.existsAsFile() && mp3.getSize() > 0,
+                       fmt == ExportFormat::Mp3_128 ? "MP3 128 kbps export produces a file"
+                                                   : "MP3 320 kbps export produces a file");
+                CHECK (mp3Read && mp3Loaded.lossy && mp3Loaded.numChannels == 2
+                           && durDiff <= 0.25,
+                       fmt == ExportFormat::Mp3_128
+                           ? "MP3 128 kbps re-imports (stereo, lossy, same duration within 0.25 s)"
+                           : "MP3 320 kbps re-imports (stereo, lossy, same duration within 0.25 s)");
+            }
+            CHECK (dir.getChildFile ("mastered320.mp3").getSize()
+                       > dir.getChildFile ("mastered128.mp3").getSize(),
+                   "MP3 320 kbps file is larger than MP3 128 kbps");
+        }
+        else
+        {
+            std::printf ("      LAME not available: checking the error path only\n");
+            const juce::File mp3 = dir.getChildFile ("mastered.mp3");
+            juce::String mp3Err;
+            const bool mp3Ok = exportAudioFile (mp3, result.mastered, rate, ExportFormat::Mp3_320,
+                                                rate, "selftest", {}, mp3Err, {});
+            CHECK (! mp3Ok && mp3Err.containsIgnoreCase ("LAME"),
+                   "MP3 export without LAME fails with an error that names LAME");
+        }
 
+        dir.deleteRecursively();
+    }
+
+    /* ============ 15. Standalone session: the path behind IMPORT / PLAY / MASTER / EXPORT ============ */
+    {
+        std::printf ("[15] Standalone session: import -> transport -> MASTER MY TRACK -> EXPORT MASTER\n");
+        const double rate = 48000.0;
+        MixSpec ms;
+        ms.gain = 0.25; ms.vocalAmp = 0.2; ms.noiseAmp = 0.01;
+        auto mix = makeMix (rate, 3.0, ms);
+
+        const juce::File dir = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                                   .getChildFile ("dcm_selftest_session_v120");
+        dir.deleteRecursively();
+        dir.createDirectory();
+        const juce::File wav = dir.getChildFile ("song.wav");
+        {
+            std::unique_ptr<juce::OutputStream> out (wav.createOutputStream());
+            juce::WavAudioFormat wavFormat;
+            std::unique_ptr<juce::AudioFormatWriter> w (
+                wavFormat.createWriterFor (out.release(), rate, mix.getNumChannels(), 16, {}, 0));
+            if (w != nullptr)
+                w->writeFromAudioSampleBuffer (mix, 0, mix.getNumSamples());
+        }
+
+        StandaloneSession session;
+        juce::String err;
+        CHECK (session.importAudio (wav, err), "IMPORT AUDIO loads the source file into the session");
+        auto info = session.getInfo();
+        CHECK (info.hasAudio && info.fileName == "song.wav"
+                   && info.formatName.isNotEmpty()
+                   && std::abs (info.durationSec - 3.0) < 0.05
+                   && info.sampleRate == rate && info.bitDepth == 16 && info.numChannels == 2,
+               "session reports name, duration, format, sample rate, bit depth and channels");
+
+        std::vector<float> mn, mx;
+        session.getPeaks (false, mn, mx);
+        float peakAbs = 0.0f;
+        for (float v : mx) peakAbs = juce::jmax (peakAbs, v);
+        for (float v : mn) peakAbs = juce::jmax (peakAbs, std::abs (v));
+        CHECK ((int) mn.size() == StandaloneSession::waveformBins && mx.size() == mn.size() && peakAbs > 0.0f,
+               "waveform peaks are computed after import");
+
+        // Transport: PLAY, PAUSE, seek, RESTART, STOP, volume.
+        session.preparePlayback (rate, 512);
+        juce::AudioBuffer<float> block (2, 512);
+        session.setVolume (0.5f);
+        CHECK (std::abs (session.getVolume() - 0.5f) < 1e-4f, "volume control stores the monitor level");
+        session.play();
+        block.clear();
+        session.renderPlayback (block);
+        CHECK (session.isPlaying() && block.getMagnitude (0, 512) > 0.0f
+                   && session.getPositionSeconds() > 0.0,
+               "PLAY renders audio and advances the playhead");
+        session.pause();
+        const double pausedPos = session.getPositionSeconds();
+        block.clear();
+        session.renderPlayback (block);
+        CHECK (! session.isPlaying() && block.getMagnitude (0, 512) == 0.0f
+                   && session.getPositionSeconds() == pausedPos,
+               "PAUSE stops the playhead and outputs silence");
+        session.seekToFraction (0.5);
+        session.preparePlayback (rate, 512);
+        block.clear();
+        session.renderPlayback (block);
+        CHECK (std::abs (session.getPositionSeconds() - 1.5) < 0.05,
+               "scrubbing seeks to the middle of the song");
+        session.restart();
+        CHECK (session.isPlaying() && session.getPositionSeconds() == 0.0,
+               "RESTART returns to the start and plays");
+        session.stop();
+        CHECK (! session.isPlaying() && session.getPositionSeconds() == 0.0,
+               "STOP halts playback at position zero");
+
+        // MASTER MY TRACK: runs the real offline engine on the worker thread.
+        auto waitJob = [&session] (int timeoutMs)
+        {
+            for (int t = 0; t < timeoutMs && session.isBusy(); t += 10)
+                juce::Thread::sleep (10);
+            return ! session.isBusy();
+        };
+        CHECK (session.startMastering (QualityMode::Lite, UserIntent{}, err)
+                   && waitJob (120000),
+               "MASTER MY TRACK completes on the session worker thread");
+        info = session.getInfo();
+        CHECK (session.hasMastered() && info.hasMastered && info.planNotes.size() > 0
+                   && info.mastered.truePeakDb <= 0.1,
+               "mastered audio exists with a real analysis plan and the true-peak ceiling held");
+        std::vector<float> mmn, mmx;
+        session.getPeaks (true, mmn, mmx);
+        CHECK ((int) mmn.size() == StandaloneSession::waveformBins && session.isMonitorMastered(),
+               "mastered waveform is ready and BEFORE/AFTER defaults to the mastered version");
+
+        // EXPORT MASTER: never overwrites the original, writes a real FLAC, and cross-checks WAV.
+        {
+            juce::String e;
+            CHECK (! session.startExport (wav, ExportFormat::Wav24, rate, e)
+                       && e.containsIgnoreCase ("never overwritten"),
+                   "EXPORT refuses to overwrite the original file");
+        }
+        const juce::File outFlac = dir.getChildFile ("song_MASTERED.flac");
+        CHECK (session.startExport (outFlac, ExportFormat::Flac16, rate, err) && waitJob (120000),
+               "EXPORT MASTER (FLAC 16-bit) completes");
+        LoadedAudio flacLoaded;
+        juce::String loadErr;
+        const bool flacRead = loadAudioFile (outFlac, flacLoaded, loadErr);
+        CHECK (flacRead && flacLoaded.bitDepth == 16 && flacLoaded.numChannels == 2
+                   && std::abs (flacLoaded.durationSeconds() - 3.0) < 0.05
+                   && session.getStatus().startsWith ("Exported: song_MASTERED.flac"),
+               "exported FLAC re-imports with the mastered length and the status reports the file");
+
+        const juce::File outWav = dir.getChildFile ("song_MASTERED.wav");
+        CHECK (session.startExport (outWav, ExportFormat::Wav24, rate, err) && waitJob (120000),
+               "EXPORT MASTER (WAV 24-bit) completes");
+        LoadedAudio wavOut;
+        CHECK (loadAudioFile (outWav, wavOut, loadErr) && wavOut.bitDepth == 24
+                   && wavOut.numSamples == flacLoaded.numSamples
+                   && wav.existsAsFile() && wav.getSize() > 0,
+               "exported WAV 24-bit matches the FLAC length and the original is untouched");
+
+        if (findLameExecutable().existsAsFile())
+        {
+            const juce::File outMp3 = dir.getChildFile ("song_MASTERED.mp3");
+            CHECK (session.startExport (outMp3, ExportFormat::Mp3_320, 44100.0, err) && waitJob (120000),
+                   "EXPORT MASTER (MP3 320 kbps, 44.1 kHz resample) completes");
+            LoadedAudio mp3Out;
+            CHECK (loadAudioFile (outMp3, mp3Out, loadErr) && mp3Out.lossy
+                       && std::abs (mp3Out.sampleRate - 44100.0) < 1.0
+                       && std::abs (mp3Out.durationSeconds() - 3.0) < 0.3,
+                   "exported MP3 re-imports at 44.1 kHz with the mastered duration");
+        }
+
+        // Importing a new song clears the previous master (no stale export).
+        CHECK (session.importAudio (wav, err) && ! session.hasMastered(),
+               "importing another song resets the mastered state");
         dir.deleteRecursively();
     }
 

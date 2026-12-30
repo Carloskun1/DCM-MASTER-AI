@@ -439,13 +439,20 @@ private:
 
 /* The main editor. */
 class DcmEditor : public juce::AudioProcessorEditor,
+                  public juce::FileDragAndDropTarget,
                   private juce::Timer
 {
 public:
     explicit DcmEditor (DcmProcessor& p);
     ~DcmEditor() override;
     void paint (juce::Graphics&) override;
+    void paintOverChildren (juce::Graphics&) override;
     void resized() override;
+
+    bool isInterestedInFileDrag (const juce::StringArray& files) override;
+    void fileDragEnter (const juce::StringArray& files, int x, int y) override;
+    void fileDragExit (const juce::StringArray& files) override;
+    void filesDropped (const juce::StringArray& files, int x, int y) override;
 
 private:
     void timerCallback() override;
@@ -454,6 +461,7 @@ private:
     /* standalone workstation */
     void updateStandalone();
     void chooseImportFile();
+    void importFromFile (const juce::File& file);
     void chooseExportFile();
     void startExportTo (const juce::File& target);
     void updateMonitorButtons();
@@ -473,7 +481,7 @@ private:
     juce::TextButton undoBtn { "UNDO" }, resetBtn { "RESET" };
 
     /* workstation controls (only added to the hierarchy in the standalone app) */
-    juce::TextButton importButton { "IMPORT AUDIO" }, playBtn { "PLAY" }, stopBtn { "STOP" },
+    juce::TextButton importButton { "IMPORT AUDIO" }, openButton { "OPEN FILE" }, playBtn { "PLAY" }, stopBtn { "STOP" },
                      restartBtn { "RESTART" }, originalBtn { "ORIGINAL" }, masteredBtn { "MASTERED" },
                      loudnessBtn { "LOUDNESS MATCH" }, exportBtn { "EXPORT MASTER" }, cancelBtn { "CANCEL" };
     juce::ComboBox wsModeBox, formatBox, rateBox;
@@ -485,6 +493,7 @@ private:
     std::unique_ptr<juce::FileChooser> importChooser, exportChooser;
     juce::String localMessage;
     double localMessageUntil = 0.0;
+    bool dropHighlight = false;
 
     JUCE_LEAK_DETECTOR (DcmEditor)
 };

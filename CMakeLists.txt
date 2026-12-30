@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.22)
 
-project(DcmMasterAi VERSION 1.1.0 LANGUAGES C CXX)
+project(DcmMasterAi VERSION 1.2.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -73,7 +73,7 @@ target_compile_definitions(DcmMasterAi PUBLIC
     JUCE_WEB_BROWSER=0
     JUCE_USE_CURL=0
     JUCE_VST3_CAN_REPLACE_VST2=0
-    DCM_VERSION="1.1.0"
+    DCM_VERSION="1.2.0"
     DCM_COMPANY="DCM Records"
     DCM_PRODUCT="DCM MASTER AI"
 )
