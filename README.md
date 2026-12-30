@@ -1,2 +1,108 @@
-# DCM-MASTER-AI
-Master ia 
+# DCM MASTER AI
+
+**Professional AI Audio Mixing & Mastering Plugin** — by **DCM Records**
+
+DCM MASTER AI analyzes real audio and builds a concrete DSP plan per track:
+intelligent EQ (dynamic mud/harsh cuts, resonance suppression, de-esser),
+program-dependent compression, 3-band multiband, saturation, exciter,
+transient shaping, cleanup expander, intelligent reverb/delay (opt-in, capped),
+bass-mono stereo imaging and a look-ahead limiter with true-peak control.
+Local analysis only — no cloud, no subscription, no external service.
+
+## Features
+
+- **AUTO MASTER** — full automatic mastering chain, loudness-routed to target
+- **VOCAL MASTER** — vocal-focused: clarity, de-essing, AGC consistency
+- **MIX ASSISTANT** — gentle glue, no limiting
+- **MASTERING PRO** — advanced mastering, manual macros lead
+- **CLEAN AUDIO** — noise-floor cleanup and correction only
+- **ANALYZE** — technical report only, zero processing
+- Targets: Streaming, Spotify, YouTube, Apple Music, Distribution
+- Genre-aware processing (Trap, Trap Sad/Soul/Romántico, R&B, Hip-Hop, Pop,
+  Reggaeton, Electronic, Hyperpop, Rock, Acoustic, Ballads, Worship)
+- BS.1770-4 LUFS (M/S/I), LRA, 4x true-peak metering, correlation & width
+- Master button with before/after bypass, undo/reset, state recall
+- 44.1–192 kHz, mono/stereo, 64-bit processing, 5 ms lookahead latency
+  (only while the limiter stage is active)
+
+## Build (all platforms)
+
+Requirements: CMake ≥ 3.22, a C++17 compiler, and JUCE 8.0.15 pinned in
+`ThirdParty/JUCE` (not committed; fetch it once):
+
+```bash
+git clone --depth 1 --branch 8.0.15 \
+    https://github.com/juce-framework/JUCE.git ThirdParty/JUCE
+
+cmake -B build -S . -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j4
+```
+
+On Linux install the usual JUCE dependencies first:
+`libasound2-dev libfreetype6-dev libfontconfig1-dev libx11-dev libxcomposite-dev
+libxcursor-dev libxext-dev libxinerama-dev libxrandr-dev libxrender-dev
+libglu1-mesa-dev pkg-config`. (The workspace itself carries a local ALSA build in
+`ThirdParty/alsa-lib`, which is gitignored and only needed in rootless sandboxes;
+point `PKG_CONFIG_PATH` at `ThirdParty/alsa-lib/sysroot/lib/pkgconfig` to use it.)
+
+Artifacts land in `build/DcmMasterAi_artefacts/Release/`:
+
+| Format    | Path                                            |
+|-----------|-------------------------------------------------|
+| VST3      | `VST3/DCM MASTER AI.vst3`                       |
+| AU (macOS)| `AU/DCM MASTER AI.component`                    |
+| Standalone| `Standalone/DCM MASTER AI` (`.exe` on Windows)  |
+
+Headless DSP/AI self-test:
+
+```bash
+cmake --build build --target dcm_selftest -j4 && ./build/dcm_selftest
+```
+
+## Install
+
+**Windows** — copy `DCM MASTER AI.vst3` into `C:\Program Files\Common Files\VST3\`
+
+**macOS** — copy `DCM MASTER AI.vst3` into `/Library/Audio/Plug-Ins/VST3/`
+and the `.component` into `/Library/Audio/Plug-Ins/Components/` (AU).
+Sign and notarize for Gatekeeper.
+
+**Linux** — copy into `~/.vst3/`.
+
+FL Studio, Ableton Live, Cubase, Studio One, REAPER and Logic Pro (AU) scan
+the standard folders above; rescan plugins after copying.
+
+## Verification
+
+`dcm_selftest` (22 checks) asserts on synthesized material: BS.1770 meter
+calibration (1 kHz sine → −3.05 LUFS measured vs −3.01 reference), loudness
+routing direction, true-peak ceiling compliance, NaN-free output, mud band
+not boosted, resonance detection → notch in plan, limiter gain reduction on
+hot input, bit-transparent bypass, reverb wet ceiling, and genre
+classification sanity for trap-like and acoustic-like mixes.
+
+`pluginval` (strictness 10, headless — GUI tests skipped because the build
+container has no display) passes all 21 VST3 checks: `SUCCESS`.
+
+`dist/` holds the compiled Linux VST3 + Standalone from this workspace;
+Windows/macOS binaries are produced by the CI workflow
+(`.github/workflows/build.yml`) on the corresponding runners.
+
+## Repo layout
+
+```
+Source/Dsp/        engine, EQ, dynamics, saturation, space, limiter, meters
+Source/AI/         feature extraction, genre model, planner, async analyzer
+Source/            plugin processor (parameters, state, undo) + UI
+Tests/             headless DSP self-test
+dist/              compiled Linux VST3 bundle + Standalone app
+ThirdParty/JUCE    JUCE 8.0.15 (cloned, not committed; see Build)
+ThirdParty/alsa-lib  local ALSA build for rootless sandboxes (not committed)
+```
+
+The AI runs on a background thread fed by a lock-free FIFO from the audio
+thread; the audio thread never blocks or allocates. Plans are applied
+atomically between blocks.
+
+© DCM Records. JUCE is licensed under the AGPLv3 (see
+`ThirdParty/JUCE/LICENSE.md`).

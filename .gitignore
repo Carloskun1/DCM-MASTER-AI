@@ -1,0 +1,15 @@
+# Build trees
+build/
+build2/
+build3/
+out/
+
+# Third-party checkouts and local sandbox build helpers (not committed)
+ThirdParty/JUCE/
+ThirdParty/pluginval/
+ThirdParty/alsa-lib/
+
+# OS / editor noise
+.DS_Store
+Thumbs.db
+*.swp

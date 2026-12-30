@@ -1,0 +1,90 @@
+name: Build DCM MASTER AI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libasound2-dev libfreetype6-dev libfontconfig1-dev \
+            libx11-dev libxcomposite-dev libxcursor-dev libxext-dev \
+            libxinerama-dev libxrandr-dev libxrender-dev libglu1-mesa-dev \
+            pkg-config
+
+      - name: Fetch JUCE 8.0.15
+        run: git clone --depth 1 --branch 8.0.15 https://github.com/juce-framework/JUCE.git ThirdParty/JUCE
+
+      - name: Configure
+        run: cmake -B build -S . -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build plugin and self-test
+        run: cmake --build build --config Release -j4
+
+      - name: Run DSP/AI self-test
+        run: ./build/dcm_selftest
+
+      - name: Validate VST3 with pluginval
+        run: |
+          curl -sSL -o /tmp/pluginval.zip https://github.com/Tracktion/pluginval/releases/latest/download/pluginval_Linux.zip
+          unzip -q -o /tmp/pluginval.zip -d /tmp/pluginval
+          chmod +x /tmp/pluginval/pluginval
+          /tmp/pluginval/pluginval --validate "build/DcmMasterAi_artefacts/Release/VST3/DCM MASTER AI.vst3" \
+            --strictness-level 10 --skip-gui-tests --timeout-ms 60000
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DCM-MASTER-AI-Linux
+          path: build/DcmMasterAi_artefacts/Release/**
+
+  macos:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Fetch JUCE 8.0.15
+        run: git clone --depth 1 --branch 8.0.15 https://github.com/juce-framework/JUCE.git ThirdParty/JUCE
+
+      - name: Configure
+        run: cmake -B build -S . -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
+
+      - name: Build plugin and self-test
+        run: cmake --build build --config Release -j4
+
+      - name: Run DSP/AI self-test
+        run: ./build/dcm_selftest
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DCM-MASTER-AI-macOS
+          path: build/DcmMasterAi_artefacts/Release/**
+
+  windows:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Fetch JUCE 8.0.15
+        run: git clone --depth 1 --branch 8.0.15 https://github.com/juce-framework/JUCE.git ThirdParty/JUCE
+
+      - name: Configure
+        run: cmake -B build -S . -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build plugin and self-test
+        run: cmake --build build --config Release -j4
+
+      - name: Run DSP/AI self-test
+        run: .\build\Release\dcm_selftest.exe
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DCM-MASTER-AI-Windows
+          path: build/DcmMasterAi_artefacts/Release/**

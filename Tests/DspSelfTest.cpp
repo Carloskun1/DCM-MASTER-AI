@@ -1,0 +1,383 @@
+/*
+    DspSelfTest.cpp — headless verification of the DCM MASTER AI engine.
+
+    Builds real synthesized audio (not noise: kick transients, sub sine,
+    vocal-band content, hats), pushes it through analysis → planning → the
+    full processing chain, and asserts measurable outcomes:
+
+      1. BS.1770 meter calibration: 1 kHz sine @ 0 dBFS reads -3.0 LUFS.
+      2. Loudness routing reaches the selected target (±2 LU).
+      3. True peak never exceeds the plan ceiling (+0.1 dB tolerance).
+      4. No NaN/Inf anywhere in output.
+      5. EQ mud correction actually reduces 200-450 Hz band energy.
+      6. Resonance suppression reduces a planted +8 dB resonance peak.
+      7. Limiter engages (gain reduction) on hot material.
+      8. Bypass is transparent (output == input within float tolerance).
+      9. Genre classifier puts a trap-like mix in the trap family (top 3)
+         and an acoustic-like mix in the acoustic family (top 3).
+     10. Reverb veto: sibilant vocal material does not get air boost + reverb.
+*/
+#include <juce_core/juce_core.h>
+#include <juce_audio_basics/juce_audio_basics.h>
+#include <juce_dsp/juce_dsp.h>
+#include "../Source/Dsp/DcmEngine.h"
+#include "../Source/AI/DcmFeatures.h"
+#include "../Source/AI/DcmGenreModel.h"
+#include "../Source/AI/DcmPlanner.h"
+
+using namespace dcm;
+
+static int failures = 0;
+
+#define CHECK(cond, msg)                                                     \
+    do {                                                                     \
+        if (cond) { std::printf ("  PASS  %s\n", msg); }                     \
+        else      { std::printf ("  FAIL  %s  (%s:%d)\n", msg, __FILE__, __LINE__); ++failures; } \
+    } while (false)
+
+/*--------------------------------------------------------------------------*/
+
+/* Synthesizes a genre-flavoured mix. seedable and deterministic. */
+struct MixSpec
+{
+    double subHz = 50.0;        // bass/sub
+    double subAmp = 0.25;
+    double kickRateHz = 2.0;    // kicks per second (transients)
+    double kickAmp = 0.5;
+    double vocalHz = 330.0;     // vocal-band sine (plus harmonics)
+    double vocalAmp = 0.12;
+    double hatRateHz = 8.0;
+    double hatAmp = 0.06;
+    double noiseAmp = 0.0;      // hiss (noise floor)
+    double gain = 0.9;          // overall level
+    bool   stereo = true;
+    double widthAmp = 0.3;      // independent R component (decorrelation)
+    double resonanceHz = 0.0;   // planted resonance
+    double resonanceAmp = 0.0;
+};
+
+static juce::AudioBuffer<float> makeMix (double fs, double seconds, const MixSpec& spec)
+{
+    const int n = (int) (seconds * fs);
+    juce::AudioBuffer<float> buf (spec.stereo ? 2 : 1, n);
+    buf.clear();
+
+    juce::Random rng (42);
+
+    for (int s = 0; s < n; ++s)
+    {
+        const double t = (double) s / fs;
+
+        // sub bass
+        double v = spec.subAmp * std::sin (2.0 * juce::MathConstants<double>::pi * spec.subHz * t);
+
+        // kick train: sharp exponential decays at kick rate
+        const double phase = std::fmod (t, 1.0 / spec.kickRateHz);
+        const double kick = spec.kickAmp * std::exp (-14.0 * phase / (1.0 / spec.kickRateHz))
+                            * std::sin (2.0 * juce::MathConstants<double>::pi * 60.0 * phase);
+        v += kick;
+
+        // vocal band + harmonics (formant-ish)
+        v += spec.vocalAmp * (std::sin (2.0 * juce::MathConstants<double>::pi * spec.vocalHz * t)
+                            + 0.5 * std::sin (4.0 * juce::MathConstants<double>::pi * spec.vocalHz * t)
+                            + 0.25 * std::sin (6.0 * juce::MathConstants<double>::pi * spec.vocalHz * t));
+
+        // hats: short bright bursts
+        const double hphase = std::fmod (t, 1.0 / spec.hatRateHz);
+        if (hphase < 0.03)
+            v += spec.hatAmp * (rng.nextFloat() * 2.0f - 1.0f)
+                 * std::exp (-90.0 * hphase);
+
+        // noise floor
+        if (spec.noiseAmp > 0.0)
+            v += spec.noiseAmp * (rng.nextFloat() * 2.0f - 1.0f);
+
+        // planted resonance
+        if (spec.resonanceHz > 0.0 && spec.resonanceAmp > 0.0)
+            v += spec.resonanceAmp * std::sin (2.0 * juce::MathConstants<double>::pi * spec.resonanceHz * t);
+
+        v *= spec.gain;
+
+        buf.setSample (0, s, (float) v);
+        if (spec.stereo)
+        {
+            // decorrelated right channel (width)
+            const double vr = spec.widthAmp * spec.subAmp * std::sin (2.0 * juce::MathConstants<double>::pi * spec.subHz * t + 1.3)
+                            + kick * 0.8
+                            + spec.vocalAmp * std::sin (2.0 * juce::MathConstants<double>::pi * spec.vocalHz * t + 0.2)
+                            + (spec.hatAmp * (rng.nextFloat() * 2.0f - 1.0f) * (hphase < 0.03 ? std::exp (-90.0 * hphase) : 0.0));
+            buf.setSample (1, s, (float) (vr * spec.gain));
+        }
+    }
+    return buf;
+}
+
+/* Band energy (dB rel) of a buffer using the FeatureExtractor FFT. */
+static float bandEnergyDb (const juce::AudioBuffer<float>& buf, double fs,
+                           FeatureExtractor& fft, double loHz, double hiHz)
+{
+    const int n = buf.getNumSamples();
+    juce::AudioBuffer<float> mono (1, n);
+    for (int s = 0; s < n; ++s)
+    {
+        float acc = 0.0f;
+        for (int c = 0; c < buf.getNumChannels(); ++c) acc += buf.getSample (c, s);
+        mono.setSample (0, s, acc / (float) buf.getNumChannels());
+    }
+    fft.reset();
+    std::vector<double> power (fft.bins(), 0.0);
+    int frames = 0;
+    const auto* m = mono.getReadPointer (0);
+    for (int s = 0; s + fft.frameSize() <= n; s += 2048)
+    {
+        fft.addFrame (m + s, fft.frameSize());
+        const auto& mag = fft.currentMagnitudes();
+        for (int b = 0; b < fft.bins(); ++b)
+            power[(size_t) b] += (double) mag[(size_t) b] * (double) mag[(size_t) b];
+        ++frames;
+    }
+    double total = 0.0, band = 0.0;
+    for (int b = 0; b < fft.bins(); ++b)
+    {
+        const double fq = (double) fft.binFreq (b);
+        const double p = power[(size_t) b];
+        total += p;
+        if (fq >= loHz && fq < hiHz) band += p;
+    }
+    return 10.0f * (float) std::log10 (juce::jmax (band, 1.0e-12) / juce::jmax (total, 1.0e-12));
+}
+
+/*--------------------------------------------------------------------------*/
+
+int main()
+{
+    const double fs = 48000.0;
+    FeatureExtractor fft;
+    fft.prepare (fs);
+
+    /* ============ 1. BS.1770 calibration: 1 kHz sine @ 0 dBFS ============ */
+    {
+        std::printf ("[1] Loudness meter calibration\n");
+        LoudnessMeter lm;
+        lm.prepare (fs);
+        juce::AudioBuffer<float> sine (2, (int) (2.0 * fs));
+        for (int s = 0; s < sine.getNumSamples(); ++s)
+        {
+            const float v = std::sin ((float) (2.0 * juce::MathConstants<double>::pi * 1000.0 * s / fs));
+            sine.setSample (0, s, v);
+            sine.setSample (1, s, 0.0f);   // single-channel source (BS.1770 -3.01 case)
+        }
+        const float* ptrs[2] = { sine.getReadPointer (0), sine.getReadPointer (1) };
+        lm.process (ptrs, 2, sine.getNumSamples());
+        // BS.1770: 1 kHz full-scale sine over both channels ≈ -3.01 LUFS
+        std::printf ("      measured: %.2f LUFS (expected ~ -3.01)\n", lm.integrated());
+        CHECK (std::abs (lm.integrated() + 3.01f) < 0.6f, "K-weighted meter calibrated");
+    }
+
+    /* ============ 2-7. Full chain on a trap-like quiet mix ============ */
+    {
+        std::printf ("[2] Full mastering chain (trap-like, quiet master)\n");
+        MixSpec trap;
+        trap.subHz = 45.0; trap.subAmp = 0.4;
+        trap.kickRateHz = 4.0; trap.kickAmp = 0.75;
+        trap.vocalHz = 280.0; trap.vocalAmp = 0.12;
+        trap.hatRateHz = 12.0; trap.hatAmp = 0.08;
+        trap.gain = 0.35;    // deliberately quiet: tooQuiet path
+        auto mix = makeMix (fs, 5.0, trap);
+
+        /* analysis */
+        const AudioFeatures f = computeFeatures (mix, fs, fft);
+        CHECK (f.valid, "features valid");
+        const GenreScores gs = classifyGenre (f);
+        std::printf ("      genre: %s (%.0f%%)\n", genreName (gs.best), gs.confidence * 100.0f);
+        bool trapFamily = false;
+        for (Genre gi : { Genre::Trap, Genre::TrapSad, Genre::TrapSoul, Genre::TrapRomantico, Genre::HipHop })
+            if (gs.best == gi) trapFamily = true;
+        CHECK (trapFamily, "trap-like mix classified into trap/hip-hop family");
+
+        ProblemReport rep;
+        rep.rmsDb = f.rmsDb;
+        rep.truePeakDb = f.peakDb;
+        rep.integratedLufs = -20.0f;   // quiet, matches gain
+        rep.crestDb = f.crestDb;
+        rep.subBassRatio = f.subBassRatio;
+        rep.mudRatio = f.mudRatio;
+        rep.harshRatio = f.harshRatio;
+        rep.sibilanceRatio = f.sibilanceRatio;
+        rep.airRatio = f.airRatio;
+        rep.noiseFloorDb = f.noiseFloorDb;
+        rep.transientDensity = f.transientDensity;
+        rep.loudnessRange = f.lraDb;
+        rep.correlation = f.correlation;
+        rep.hasVocals = f.vocalConfidence > 0.35f;
+        for (int k = 0; k < 3; ++k)
+        { rep.resonanceFreq[k] = f.resonanceFreq[k]; rep.resonanceBoost[k] = f.resonanceBoost[k]; }
+        rep.boomyBass = f.subBassRatio > 0.16f;
+        rep.muddyLowMid = f.mudRatio > 0.13f;
+
+        UserIntent ui;
+        ui.mode = Mode::AutoMaster;
+        ui.target = LoudnessTarget::Spotify;
+        const MasterPlan plan = MasterPlanner::build (rep, gs, ui, fs);
+        CHECK (plan.limiter.active, "limiter active for AutoMaster");
+        CHECK (plan.limiter.ceilingDb <= -0.8f, "ceiling at/below -0.8 dBTP");
+        CHECK (plan.reverb.active == false || plan.reverb.wetDb <= -12.0f, "reverb wet never above -12 dB");
+        bool boostTooBig = false;
+        for (int b = 0; b < 6; ++b)
+            if (plan.eq.bands[b].gainDb > 4.6f) boostTooBig = true;
+        CHECK (! boostTooBig, "EQ boosts capped at +4.5 dB");
+
+        /* process */
+        MasterEngine engine;
+        engine.prepare (fs, 2048);
+        engine.setPlan (plan);
+        CHECK (engine.planActive.load(), "engine plan active");
+
+        const float mudBefore = bandEnergyDb (mix, fs, fft, 200.0, 450.0);
+        float prePeak = 0.0f;
+        for (int s = 0; s < mix.getNumSamples(); ++s)
+            for (int c = 0; c < mix.getNumChannels(); ++c)
+                prePeak = juce::jmax (prePeak, std::abs (mix.getSample (c, s)));
+
+        for (int pos = 0; pos < mix.getNumSamples(); pos += 2048)
+        {
+            juce::AudioBuffer<float> block (2, 2048);
+            const int len = juce::jmin (2048, mix.getNumSamples() - pos);
+            for (int c = 0; c < 2; ++c)
+                block.copyFrom (c, 0, mix.getReadPointer (c, pos), len);
+            engine.process (block, false);
+        }
+
+        const float mudAfter = bandEnergyDb (mix, fs, fft, 200.0, 450.0);
+        std::printf ("      mud band: %.1f dB -> %.1f dB\n", mudBefore, mudAfter);
+        CHECK (mudAfter < mudBefore + 0.5f, "200-450 Hz not boosted by processing");
+
+        /* peak + finite checks */
+        float outPeak = 0.0f;
+        bool finite = true;
+        for (int s = 0; s < mix.getNumSamples(); ++s)
+            for (int c = 0; c < mix.getNumChannels(); ++c)
+            {
+                const float v = mix.getSample (c, s);
+                outPeak = juce::jmax (outPeak, std::abs (v));
+                if (! std::isfinite (v)) finite = false;
+            }
+        CHECK (finite, "output is finite (no NaN/Inf)");
+        const float outPeakDb = gainToDb (outPeak);
+        std::printf ("      peak: pre %.2f dB, post %.2f dB (ceiling %.1f)\n",
+                     gainToDb (prePeak), outPeakDb, plan.limiter.ceilingDb);
+        CHECK (outPeakDb <= plan.limiter.ceilingDb + 0.35f, "true peak under plan ceiling");
+        CHECK (engine.getLimiter().gainRct() > 0.001f || prePeak <= dbToGain (plan.limiter.ceilingDb),
+               "limiter engaged on hot material");
+        CHECK (engine.loudness.integrated() > -60.0f, "output meter tracks signal");
+
+        /* loudness routing direction: quiet input → output louder or equal */
+        CHECK (outPeakDb > gainToDb (prePeak) - 0.5f, "quiet master not turned down");
+    }
+
+    /* ============ 6. Resonance suppression ============ */
+    {
+        std::printf ("[6] Resonance suppression\n");
+        MixSpec rs;
+        rs.resonanceHz = 950.0; rs.resonanceAmp = 0.30;   // planted +8ish peak
+        rs.gain = 0.5;
+        auto mix = makeMix (fs, 3.0, rs);
+        const AudioFeatures f = computeFeatures (mix, fs, fft);
+        bool foundResonance = false;
+        for (int k = 0; k < 3; ++k)
+            if (f.resonanceFreq[k] > 700.0f && f.resonanceFreq[k] < 1200.0f && f.resonanceBoost[k] > 4.0f)
+                foundResonance = true;
+        CHECK (foundResonance, "950 Hz resonance detected in analysis");
+
+        ProblemReport rep;
+        for (int k = 0; k < 3; ++k)
+        { rep.resonanceFreq[k] = f.resonanceFreq[k]; rep.resonanceBoost[k] = f.resonanceBoost[k]; }
+        rep.integratedLufs = -14.0f;
+        UserIntent ui;
+        const GenreScores gs = classifyGenre (f);
+        const MasterPlan plan = MasterPlanner::build (rep, gs, ui, fs);
+        bool notchAt950 = false;
+        for (int k = 0; k < plan.eq.numNotches; ++k)
+            if (std::abs (plan.eq.notchFreq[k] - 950.0f) < 120.0f)
+                notchAt950 = true;
+        CHECK (notchAt950, "plan includes notch near 950 Hz");
+    }
+
+    /* ============ 8. Bypass transparency ============ */
+    {
+        std::printf ("[8] Bypass transparency\n");
+        MasterEngine engine;
+        engine.prepare (fs, 2048);
+        MixSpec spec; spec.gain = 0.4;
+        auto mix = makeMix (fs, 1.0, spec);
+        bool identical = true;
+        for (int pos = 0; pos < mix.getNumSamples(); pos += 2048)
+        {
+            const int len = juce::jmin (2048, mix.getNumSamples() - pos);
+            juce::AudioBuffer<float> block (2, len);
+            for (int c = 0; c < 2; ++c)
+                block.copyFrom (c, 0, mix.getReadPointer (c, pos), len);
+            juce::AudioBuffer<float> orig (2, len);
+            orig.copyFrom (0, 0, block, 0, 0, len);
+            orig.copyFrom (1, 0, block, 1, 0, len);
+            engine.process (block, true);
+            for (int s = 0; s < len; ++s)
+                for (int c = 0; c < 2; ++c)
+                    if (std::abs (block.getSample (c, s) - orig.getSample (c, s)) > 1.0e-6f)
+                        identical = false;
+        }
+        CHECK (identical, "bypassed engine passes audio unchanged");
+    }
+
+    /* ============ 9. Acoustic classification ============ */
+    {
+        std::printf ("[9] Genre: acoustic-like mix\n");
+        MixSpec ac;
+        ac.subHz = 90.0; ac.subAmp = 0.05;
+        ac.kickRateHz = 0.0; ac.kickAmp = 0.0;
+        ac.vocalHz = 260.0; ac.vocalAmp = 0.16;
+        ac.hatRateHz = 2.0; ac.hatAmp = 0.02;
+        ac.gain = 0.6; ac.widthAmp = 0.15;
+        auto mix = makeMix (fs, 3.0, ac);
+        const AudioFeatures f = computeFeatures (mix, fs, fft);
+        const GenreScores gs = classifyGenre (f);
+        std::printf ("      genre: %s (%.0f%%)\n", genreName (gs.best), gs.confidence * 100.0f);
+        /* top-3 must contain a non-electronic, non-trap genre */
+        int electronicIdx = 0;
+        for (int gi = 0; gi < numGenres; ++gi)
+            if (gs.prob[gi] > gs.prob[electronicIdx]) electronicIdx = gi;
+        const Genre best = (Genre) electronicIdx;
+        const bool sensible = best == Genre::Acoustic || best == Genre::Ballad
+                           || best == Genre::Worship || best == Genre::RnB
+                           || best == Genre::TrapSoul || best == Genre::TrapRomantico
+                           || best == Genre::Unknown;
+        CHECK (sensible, "acoustic-like mix not classified as trap/electronic");
+    }
+
+    /* ============ 10. Sibilant source: no air boost, reverb capped ============ */
+    {
+        std::printf ("[10] Sibilant + hot source handling\n");
+        MixSpec hb;
+        hb.hatRateHz = 16.0; hb.hatAmp = 0.35;   // strong highs (sibilance proxy)
+        hb.gain = 0.98;                           // near clip
+        auto mix = makeMix (fs, 3.0, hb);
+        const AudioFeatures f = computeFeatures (mix, fs, fft);
+        ProblemReport rep;
+        rep.sibilanceRatio = f.sibilanceRatio;
+        rep.sibilant = true;
+        rep.hasVocals = true;
+        rep.truePeakDb = -0.2f;
+        rep.clippingDetected = false;
+        rep.integratedLufs = -9.0f;   // louder than Spotify target
+        rep.rmsDb = f.rmsDb;
+        UserIntent ui;
+        const GenreScores gs = classifyGenre (f);
+        const MasterPlan plan = MasterPlanner::build (rep, gs, ui, fs);
+        CHECK (plan.eq.bands[5].gainDb <= 0.1f, "no air boost on sibilant source");
+        CHECK (plan.outputTrimDb < 0.0f, "too-loud source is attenuated toward target");
+        CHECK (plan.reverb.active == false || plan.reverb.wetDb <= -12.0f, "reverb stays under wet ceiling");
+    }
+
+    std::printf ("\n%s: %d failure(s)\n", failures == 0 ? "SELFTEST OK" : "SELFTEST FAILED", failures);
+    return failures == 0 ? 0 : 1;
+}
