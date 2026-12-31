@@ -307,8 +307,10 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          gh release view "${{ github.ref_name }}" >/dev/null 2>&1 || \
           gh release create "${{ github.ref_name }}" \
-            "DCM-MASTER-AI-Windows-x64-v${{ env.DCM_VERSION }}.zip" \
             --title "DCM MASTER AI ${{ github.ref_name }} (Windows x64)" \
-            --notes "VST3 plugin and standalone mastering workstation (IMPORT AUDIO / OPEN FILE, drag and drop, playback, MASTER MY TRACK, EXPORT MASTER to WAV/MP3/FLAC). See README.txt inside the ZIP for installation." \
+            --notes "VST3 plugin and standalone mastering workstation (IMPORT AUDIO / OPEN FILE, drag and drop, playback, MASTER MY TRACK, EXPORT MASTER to WAV/MP3/FLAC). See README.txt inside the ZIP for installation."
+          gh release upload "${{ github.ref_name }}" \
+            "DCM-MASTER-AI-Windows-x64-v${{ env.DCM_VERSION }}.zip" \
             --clobber
