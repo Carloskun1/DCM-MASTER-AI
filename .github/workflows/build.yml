@@ -292,8 +292,9 @@ jobs:
           path: build-win/DcmMasterAi_artefacts/Release/**
 
   release:
-    # Publishes the Windows ZIP when a v* tag is pushed (e.g. v1.2.0-windows-x64)
-    if: startsWith(github.ref, 'refs/tags/v')
+    # Publishes the Windows ZIP when a v* tag is pushed (e.g. v1.2.0-windows-x64),
+    # or on manual workflow_dispatch using the version tag from env.DCM_VERSION.
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     needs: [linux, windows]
     runs-on: ubuntu-latest
     permissions:
@@ -307,10 +308,16 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release view "${{ github.ref_name }}" >/dev/null 2>&1 || \
-          gh release create "${{ github.ref_name }}" \
-            --title "DCM MASTER AI ${{ github.ref_name }} (Windows x64)" \
+          if [ "${{ github.ref_type }}" = "tag" ]; then
+            TAG="${{ github.ref_name }}"
+          else
+            TAG="v${{ env.DCM_VERSION }}-windows-x64"
+          fi
+          echo "Release tag: $TAG"
+          gh release view "$TAG" >/dev/null 2>&1 || \
+          gh release create "$TAG" \
+            --title "DCM MASTER AI $TAG (Windows x64)" \
             --notes "VST3 plugin and standalone mastering workstation (IMPORT AUDIO / OPEN FILE, drag and drop, playback, MASTER MY TRACK, EXPORT MASTER to WAV/MP3/FLAC). See README.txt inside the ZIP for installation."
-          gh release upload "${{ github.ref_name }}" \
+          gh release upload "$TAG" \
             "DCM-MASTER-AI-Windows-x64-v${{ env.DCM_VERSION }}.zip" \
             --clobber
